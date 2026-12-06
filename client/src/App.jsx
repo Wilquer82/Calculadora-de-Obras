@@ -222,9 +222,11 @@ export default function App() {
       if (authMode === 'cadastro') {
         if (!authForm.name.trim()) throw new Error('Informe o nome.');
         const data = await register(authForm);
+        if (!data || !data.user) throw new Error('A API não devolveu os dados da conta. Confira a variável VITE_API_URL no Static Site do Render.');
         setUser(data.user);
       } else {
         const data = await login({ email: authForm.email, whatsapp: authForm.whatsapp });
+        if (!data || !data.user) throw new Error('A API não devolveu os dados de acesso. Confira a variável VITE_API_URL no Static Site do Render.');
         setUser(data.user);
       }
     } catch (err) {
@@ -248,8 +250,15 @@ export default function App() {
     setAuthLoading(true);
     try {
       const data = await demo();
+      if (!data || !data.user) {
+        throw new Error(
+          'Não foi possível entrar no modo Demonstração: a API não devolveu os dados de acesso. Confira a variável VITE_API_URL no Static Site do Render.',
+        );
+      }
       setUser(data.user);
     } catch (err) {
+      // Erro amigável na tela, sem quebrar o app: o usuário continua na
+      // tela de login e pode tentar de novo depois de ajustar o Render.
       setAuthError(err.message || 'Não foi possível entrar no modo Demonstração.');
     } finally {
       setAuthLoading(false);

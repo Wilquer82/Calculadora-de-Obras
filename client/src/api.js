@@ -32,16 +32,37 @@ async function request(path, { method = 'GET', body, auth = true } = {}) {
     const token = getToken();
     if (token) headers.Authorization = `Bearer ${token}`;
   }
-  const res = await fetch(`${API_BASE}/api${path}`, {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
+  let res;
+  try {
+    res = await fetch(`${API_BASE}/api${path}`, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch {
+    throw new Error(
+      'Não foi possível conectar à API da Calculadora de Obra. Verifique sua conexão e se o back-end está no ar no Render.',
+    );
+  }
   let data = null;
+  let parsedJson = false;
   try {
     data = await res.json();
+    parsedJson = true;
   } catch {
     data = null;
+    parsedJson = false;
+  }
+  if (!parsedJson) {
+    // Resposta OK mas sem JSON: quase sempre o front chamou o próprio
+    // Static Site (VITE_API_URL vazia/errada) e recebeu a página HTML
+    // index com 200, em vez da resposta JSON do back-end.
+    const err = new Error(
+      'A API não respondeu em JSON. Provavelmente a variável VITE_API_URL não está configurada no Static Site do Render, ou o back-end não está no ar. Confira no Render: Static Site > Environment > VITE_API_URL com a URL do back-end (sem /api no final).',
+    );
+    err.status = res.status;
+    err.data = null;
+    throw err;
   }
   if (!res.ok) {
     const message =
@@ -51,7 +72,20 @@ async function request(path, { method = 'GET', body, auth = true } = {}) {
     err.data = data;
     throw err;
   }
+  if (data === null || data === undefined) {
+    throw new Error(
+      'A API respondeu sem dados. Provavelmente a VITE_API_URL não está configurada no Render ou o back-end não está no ar.',
+    );
+  }
   return data;
+}
+
+function requireToken(data, acao) {
+  if (!data || !data.token) {
+    throw new Error(
+      `A API não devolveu o token de acesso (${acao}). Provavelmente a VITE_API_URL não está configurada no Render ou o back-end não está no ar — confira a variável VITE_API_URL no Static Site.`,
+    );
+  }
 }
 
 // --- Auth (sem senha) -------------------------------------------------------
@@ -61,7 +95,8 @@ export async function register({ name, email, whatsapp }) {
     body: { name, email, whatsapp },
     auth: false,
   });
-  if (data.token) setToken(data.token);
+  requireToken(data, 'criar conta');
+  setToken(data.token);
   return data; // { token, user }
 }
 
@@ -71,7 +106,8 @@ export async function login({ email, whatsapp }) {
     body: { email, whatsapp },
     auth: false,
   });
-  if (data.token) setToken(data.token);
+  requireToken(data, 'entrar');
+  setToken(data.token);
   return data; // { token, user }
 }
 
@@ -83,7 +119,8 @@ export async function me() {
 // limitada a 15 orçamentos (o back-end impõe o limite).
 export async function demo() {
   const data = await request('/auth/demo', { method: 'POST', body: {}, auth: false });
-  if (data.token) setToken(data.token);
+  requireToken(data, 'modo Demonstração');
+  setToken(data.token);
   return data; // { token, user }
 }
 

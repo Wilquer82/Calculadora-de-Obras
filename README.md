@@ -37,6 +37,28 @@ npm install
 npm run dev
 ```
 
+## Como está configurado o banco
+
+- **Banco:** MongoDB, acessado pelo back-end com **Mongoose** (`server/index.js`). Não há banco no front-end: o Static Site só faz chamadas HTTP para o back-end.
+- **Conexão:** o back-end lê a string de conexão da variável de ambiente **`MONGODB_URI`** (Render ou MongoDB Atlas). Sem ela, o servidor não conecta e nenhuma rota de login, demonstração, obra ou orçamento funciona.
+- **Sessão:** o login é sem senha (nome, e-mail e WhatsApp) e gera um JWT de 30 dias, assinado com **`SESSION_SECRET`**. Cada usuário só vê as suas obras, orçamentos e empreitas. O modo Demonstração usa uma conta compartilhada (`demo@calculadora-de-obra.local`, `isDemo: true`), limitada a 15 orçamentos.
+- **URLs:** o back-end lê **`CLIENT_URL`** (URL do front, usada no CORS). O front lê **`VITE_API_URL`** no momento do build (URL do back-end, **sem `/api` no final** — o código já acrescenta `/api` em cada chamada).
+
+### O que conferir no Render
+
+| Serviço | Onde | Variáveis |
+|---|---|---|
+| Web Service (back-end) | Dashboard do Render → serviço do back-end → **Environment** | `MONGODB_URI` (string do MongoDB), `SESSION_SECRET` (segredo longo), `CLIENT_URL` (URL do front, ex.: `https://calculadora-de-obras.onrender.com`) |
+| Static Site (front) | Dashboard do Render → Static Site → **Environment** | `VITE_API_URL` (URL do back-end, ex.: `https://calculadora-de-obra-api.onrender.com`, sem `/api` no final) |
+
+Depois de mudar qualquer variável no Static Site, é preciso fazer **redeploy** (Manual Deploy → Deploy latest commit), porque o `VITE_API_URL` é embutido no build. No Web Service, mudar variável reinicia o serviço sozinho.
+
+### Como diagnosticar
+
+1. Abra `<URL-do-back-end>/api/health` no navegador. Se responder JSON com `status: "ok"` (e `db: "connected"` quando o MongoDB está ligado), o back-end está no ar e conectado.
+2. Se `/api/health` retornar **Not Found** (página 404 do Render) ou a página do front: o back-end está fora do ar, ou a URL usada não é a do Web Service — confira o nome/URL do serviço no Render.
+3. Se o front mostrar “A API não respondeu em JSON” ao entrar no modo Demonstração ou ao criar conta: a `VITE_API_URL` não está configurada (ou está errada) no Static Site, e o front chamou o próprio Static Site, que devolveu a página HTML em vez de JSON. Ajuste a variável e faça redeploy do Static Site.
+
 ## Deploy no Render (conta da Fox Tail)
 
 ### 1. Banco de dados
