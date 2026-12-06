@@ -1,0 +1,22 @@
+{
+    "dependencies": {
+        "cors": "^2.8.5",
+        "dotenv": "^16.4.5",
+        "express": "^4.19.2",
+        "jsonwebtoken": "^9.0.2",
+        "mongoose": "^8.4.0"
+    },
+    "description": "Backend da Calculadora de Obra \u2014 API de autentica\u00e7\u00e3o, obras e or\u00e7amentos.",
+    "engines": {
+        "node": ">=18"
+    },
+    "main": "index.js",
+    "name": "calculadora-de-obra-server",
+    "private": true,
+    "scripts": {
+        "dev": "node --watch index.js",
+        "start": "node index.js"
+    },
+    "type": "commonjs",
+    "version": "1.0.0"
+}
