@@ -13,6 +13,8 @@ const MONGODB_URI = process.env.MONGODB_URI;
 const MONGODB_DATABASE = 'CalculoObras';
 const SESSION_SECRET = process.env.SESSION_SECRET;
 const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID;
+const ADMIN_EMAIL = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 const googleOAuthClient = new OAuth2Client();
 const scryptAsync = promisify(scrypt);
 const PASSWORD_MIN_LENGTH = 12;
@@ -73,6 +75,7 @@ const publicUser = (user) => ({
   email: user.email,
   whatsapp: user.whatsapp,
   isDemo: !!user.isDemo,
+  isAdmin: !user.isDemo && user.role === 'admin',
   needsPassword: !user.passwordHash && !user.googleId && !user.isDemo,
   demoBudgetLimit: user.isDemo ? DEMO_BUDGET_LIMIT : null,
 });
@@ -88,6 +91,7 @@ const userSchema = new mongoose.Schema(
     passwordHash: { type: String, default: null },
     googleId: { type: String, default: null },
     isDemo: { type: Boolean, default: false },
+    role: { type: String, enum: ['user', 'admin'], default: 'user' },
   },
   { timestamps: true }
 );
@@ -175,8 +179,36 @@ function auth(req, res, next) {
   }
 }
 
+function requireAdmin(req, res, next) {
+  auth(req, res, () => {
+    User.findById(req.userId)
+      .select('role isDemo')
+      .then((user) => {
+        if (!user || user.isDemo) return res.status(401).json({ error: 'Conta não encontrada.' });
+        if (user.role !== 'admin') return res.status(403).json({ error: 'Acesso restrito ao administrador.' });
+        return next();
+      })
+      .catch(next);
+  });
+}
+
 function isValidId(id) {
   return mongoose.isValidObjectId(id);
+}
+
+function parseAdminPagination(req, res) {
+  const page = req.query.page === undefined ? 1 : Number(req.query.page);
+  const limit = req.query.limit === undefined ? 20 : Number(req.query.limit);
+  const skip = (page - 1) * limit;
+  if (!Number.isInteger(page) || page < 1 || !Number.isInteger(limit) || limit < 1 || limit > 50 || skip > 1000000) {
+    res.status(400).json({ error: 'Paginação inválida. Use page >= 1 e limit entre 1 e 50.' });
+    return null;
+  }
+  return { page, limit, skip };
+}
+
+function adminPagination(total, { page, limit }) {
+  return { total, page, limit, pages: Math.ceil(total / limit) };
 }
 
 // ---------------------------------------------------------------------------
@@ -298,22 +330,6 @@ app.post('/api/auth/google', async (req, res, next) => {
   }
 });
 
-app.post('/api/auth/legacy-login', async (req, res, next) => {
-  try {
-    const { email, whatsapp } = req.body || {};
-    const cleanEmail = normalizeEmail(email);
-    const cleanWhatsapp = normalizeWhatsapp(whatsapp);
-    if (!cleanEmail || !cleanWhatsapp) return res.status(400).json({ error: 'Informe e-mail e WhatsApp.' });
-    const user = await User.findOne({ email: cleanEmail });
-    if (!user || user.passwordHash || user.whatsapp !== cleanWhatsapp) {
-      return res.status(401).json({ error: 'Os dados não correspondem a uma conta antiga sem senha.' });
-    }
-    return res.json({ token: signToken(user._id), user: publicUser(user) });
-  } catch (err) {
-    return next(err);
-  }
-});
-
 // Modo Demonstração: gera uma conta isolada por sessão, limitada a 15 orçamentos.
 app.post('/api/auth/demo', async (req, res, next) => {
   try {
@@ -350,6 +366,109 @@ app.put('/api/auth/password', auth, async (req, res, next) => {
     user.passwordHash = await hashPassword(password);
     await user.save();
     return res.json({ user: publicUser(user) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Administração — somente leitura e sempre validada pelo papel persistido
+// ---------------------------------------------------------------------------
+app.get('/api/admin/overview', requireAdmin, async (req, res, next) => {
+  try {
+    const demoUserIds = await User.distinct('_id', { isDemo: true });
+    const [registeredUsers, demoSessions, obras, budgets, demoBudgets] = await Promise.all([
+      User.countDocuments({ isDemo: { $ne: true } }),
+      User.countDocuments({ isDemo: true }),
+      Obra.countDocuments(),
+      Budget.countDocuments(),
+      Budget.countDocuments({ userId: { $in: demoUserIds } }),
+    ]);
+    return res.json({
+      registeredUsers,
+      demoSessions,
+      obras,
+      budgets,
+      registeredBudgets: budgets - demoBudgets,
+      demoBudgets,
+    });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.get('/api/admin/users', requireAdmin, async (req, res, next) => {
+  try {
+    const pagination = parseAdminPagination(req, res);
+    if (!pagination) return;
+    const [users, total] = await Promise.all([
+      User.find()
+        .select('name email whatsapp isDemo role createdAt')
+        .sort({ createdAt: -1 })
+        .skip(pagination.skip)
+        .limit(pagination.limit)
+        .lean(),
+      User.countDocuments(),
+    ]);
+    return res.json({ users, ...adminPagination(total, pagination) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.get('/api/admin/obras', requireAdmin, async (req, res, next) => {
+  try {
+    const pagination = parseAdminPagination(req, res);
+    if (!pagination) return;
+    const [obras, total] = await Promise.all([
+      Obra.find()
+        .populate('userId', 'name email isDemo')
+        .sort({ createdAt: -1 })
+        .skip(pagination.skip)
+        .limit(pagination.limit)
+        .lean(),
+      Obra.countDocuments(),
+    ]);
+    return res.json({ obras, ...adminPagination(total, pagination) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.get('/api/admin/budgets', requireAdmin, async (req, res, next) => {
+  try {
+    const pagination = parseAdminPagination(req, res);
+    if (!pagination) return;
+    const [budgets, total] = await Promise.all([
+      Budget.find()
+        .select('-idempotencyKey')
+        .populate('userId', 'name email isDemo')
+        .sort({ createdAt: -1 })
+        .skip(pagination.skip)
+        .limit(pagination.limit)
+        .lean(),
+      Budget.countDocuments(),
+    ]);
+    return res.json({ budgets, ...adminPagination(total, pagination) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.get('/api/admin/budgets/:id', requireAdmin, async (req, res, next) => {
+  try {
+    if (!isValidId(req.params.id)) return res.status(404).json({ error: 'Orçamento não encontrado.' });
+    const budget = await Budget.findById(req.params.id)
+      .select('-idempotencyKey')
+      .populate('userId', 'name email isDemo')
+      .lean();
+    if (!budget) return res.status(404).json({ error: 'Orçamento não encontrado.' });
+    const items = await BudgetItem.find({ budgetId: budget._id }).sort({ createdAt: 1 }).lean();
+    const itemsTotal = items.reduce((sum, item) => sum + (Number(item.total) || 0), 0);
+    const laborTotal = budget.laborType === 'por_m2'
+      ? (Number(budget.laborValue) || 0) * (Number(budget.areaM2) || 0)
+      : Number(budget.laborValue) || 0;
+    return res.json({ budget, items, itemsTotal, laborTotal, total: itemsTotal + laborTotal });
   } catch (err) {
     return next(err);
   }
@@ -692,8 +811,33 @@ app.use((err, req, res, next) => {
 async function start() {
   if (!MONGODB_URI) throw new Error('MONGODB_URI não configurado. Defina essa variável no ambiente do servidor.');
   if (!SESSION_SECRET || SESSION_SECRET.length < 32) throw new Error('SESSION_SECRET deve conter pelo menos 32 caracteres.');
+  if (Boolean(ADMIN_EMAIL) !== Boolean(ADMIN_PASSWORD)) {
+    throw new Error('ADMIN_EMAIL e ADMIN_PASSWORD devem ser configurados juntos.');
+  }
+  if (ADMIN_EMAIL && !ADMIN_EMAIL.includes('@')) throw new Error('ADMIN_EMAIL deve ser um e-mail válido.');
+  if (ADMIN_PASSWORD) {
+    const passwordError = validatePassword(ADMIN_PASSWORD);
+    if (passwordError) throw new Error(`ADMIN_PASSWORD inválida: ${passwordError}`);
+  }
   await mongoose.connect(MONGODB_URI, { dbName: MONGODB_DATABASE });
   console.log(`[server] MongoDB conectado ao banco ${MONGODB_DATABASE}.`);
+  if (ADMIN_EMAIL && ADMIN_PASSWORD) {
+    let admin = await User.findOne({ email: ADMIN_EMAIL });
+    if (admin?.isDemo) throw new Error('ADMIN_EMAIL não pode pertencer a uma conta de demonstração.');
+    if (admin) {
+      admin.role = 'admin';
+      if (!admin.passwordHash) admin.passwordHash = await hashPassword(ADMIN_PASSWORD);
+      await admin.save();
+    } else {
+      admin = await User.create({
+        name: 'Administrador',
+        email: ADMIN_EMAIL,
+        passwordHash: await hashPassword(ADMIN_PASSWORD),
+        role: 'admin',
+      });
+    }
+    console.log('[server] Conta administrativa configurada.');
+  }
   app.listen(PORT, () => console.log(`[server] Ouvindo na porta ${PORT}.`));
 }
 

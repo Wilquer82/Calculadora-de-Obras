@@ -9,8 +9,9 @@ App MERN para mestre de obras e construtores calcularem materiais e montarem or�
 - **24 calculadoras** em `client/src/calculations.js`: parede, concreto, reboco, contrapiso, ferragem, colunas, fundação, vigas, laje, escada, piso, chapisco, pintura, telhado, gesso, azulejo, impermeabilização, fossa/caixa d'água, elétrica, hidráulica, madeira/escoramento, terraplanagem, mão de obra e muro de arrimo.
   - Parede/muro abate portas, janelas e portões e inclui colunas de canto/intermediárias, viga de amarração, baldrame e verga/contraverga.
   - Decimais com vírgula funcionam (`0,975` = 0,975 m³, não 975). Margem de perda ajustável de 5% a 10%.
-- **Login:** cadastro com nome, e-mail, WhatsApp e senha (mínimo de 12 caracteres), ou entrada com Google; sessão JWT de 30 dias. Contas antigas ainda podem validar o WhatsApp cadastrado uma vez para definir a nova senha. Cada usuário só vê as suas obras, orçamentos e empreitas.
+- **Login:** cadastro com nome, e-mail, WhatsApp e senha (mínimo de 12 caracteres), ou entrada com Google; sessão JWT de 30 dias. Contas antigas ainda podem validar o WhatsApp cadastrado uma vez para definir a nova senha. Cada usuário vê apenas suas obras, orçamentos e empreitas; o Admin possui um painel global de consulta.
 - **Modo Demonstração:** cada sessão recebe uma conta isolada, limitada a **15 orçamentos**. Usuários com conta própria não têm limite.
+- **Painel Admin:** configuração opcional por `ADMIN_EMAIL` e `ADMIN_PASSWORD` no backend. O painel permite consultar cadastros, obras e orçamentos, ver itens e totais, e inclui sessões/registros de demonstração nas métricas. As telas administrativas são somente leitura.
 - **Obras e orçamentos:** obra com cliente e profissional; orçamento avulso, por parte/etapa de obra ou empreita (mão de obra por etapa, por m² ou valor fechado, com prazo). Modo "Mostrar ao cliente".
 - **WhatsApp:** envio do orçamento com prévia do texto, só ao cliente, só ao profissional ou aos dois (cópia para o profissional).
 - **PWA:** app shell e arquivos estáticos ficam disponíveis offline depois de carregados uma vez com conexão. Login, obras e orçamentos ainda dependem da API online.
@@ -54,12 +55,21 @@ Para ativar o login Google localmente, informe o mesmo ID de cliente OAuth Web e
 
 | Serviço | Onde | Variáveis |
 |---|---|---|
-| Web Service (back-end) | Dashboard do Render → serviço do back-end → **Environment** | `MONGODB_URI` (string do MongoDB), `SESSION_SECRET` (pelo menos 32 caracteres), `CLIENT_URL` (URL do front), `GOOGLE_CLIENT_ID` (opcional; mesmo ID OAuth Web usado no front) |
+| Web Service (back-end) | Dashboard do Render → serviço do back-end → **Environment** | `MONGODB_URI` (string do MongoDB), `SESSION_SECRET` (pelo menos 32 caracteres), `CLIENT_URL` (URL do front), `GOOGLE_CLIENT_ID` (opcional; mesmo ID OAuth Web usado no front), `ADMIN_EMAIL` e `ADMIN_PASSWORD` (opcionais; configurar juntos para provisionar o Admin) |
 | Static Site (front) | Dashboard do Render → Static Site → **Environment** | `VITE_API_URL` (URL primária exibida pelo Web Service, sem `/api` no final), `VITE_GOOGLE_CLIENT_ID` (opcional; mesmo ID OAuth Web do backend) |
 
 Use `MONGODB_URI`, não `mongo_uri` nem `MONGO_URI`; os nomes das variáveis diferenciam maiúsculas de minúsculas. Mantenha a URI e o segredo apenas nas variáveis do Render e no `.env` local, nunca no repositório. Se credenciais MongoDB que já foram compartilhadas ainda estiverem ativas, troque-as no Atlas e atualize a variável no Render.
 
 Depois de mudar qualquer variável no Static Site, é preciso fazer **redeploy** (Manual Deploy → Deploy latest commit), porque o `VITE_API_URL` é embutido no build. No Web Service, mudar variável reinicia o serviço sozinho.
+
+### Conta e painel Admin
+
+1. No ambiente do **Web Service**, configure `ADMIN_EMAIL` e `ADMIN_PASSWORD` juntos. A senha deve ter entre 12 e 128 caracteres; mantenha os dois valores somente no Render ou no `.env` local, nunca no frontend ou no repositório.
+2. No próximo boot, se o e-mail ainda não existir, o servidor cria a conta `Administrador` com o papel Admin. Se a conta já existir, o servidor atribui o papel Admin e mantém a senha que já estava cadastrada; se ela ainda não tinha senha, usa `ADMIN_PASSWORD`.
+3. Entre com essa conta por e-mail/senha (ou Google, se já vinculado). O painel Admin aparece como uma aba própria e permite consultar cadastros, obras, orçamentos e itens, com paginação. O servidor valida o papel salvo no banco em cada rota administrativa; não é possível se tornar Admin enviando um campo no cadastro público.
+4. As variáveis servem para provisionar/promover a conta no boot. Depois de confirmar o primeiro acesso, remova `ADMIN_EMAIL` e `ADMIN_PASSWORD` do ambiente para não manter a senha inicial configurada. O papel Admin permanece salvo no banco. Não use uma conta de demonstração como `ADMIN_EMAIL`.
+
+O painel inclui as contas de demonstração nas métricas e listas, mas não permite editar ou excluir dados globais. As operações normais de obras e orçamentos continuam limitadas à conta autenticada.
 
 ### Login com Google
 
@@ -79,7 +89,7 @@ O app atual é web/PWA; configurar o login Google não publica automaticamente u
 1. Abra `<URL-do-back-end>/api/health` no navegador. Se responder JSON com `status: "ok"` (e `db: "connected"` quando o MongoDB está ligado), o back-end está no ar e conectado.
 2. Se `/api/health` retornar **Not Found** (página 404 do Render) ou a página do front: o back-end está fora do ar, ou a URL usada não é a do Web Service — confira o nome/URL do serviço no Render.
 3. Se o front mostrar “A API não respondeu em JSON” ao entrar no modo Demonstração ou ao criar conta: a `VITE_API_URL` não está configurada (ou está errada) no Static Site, e o front chamou o próprio Static Site, que devolveu a página HTML em vez de JSON. Ajuste a variável e faça redeploy do Static Site.
-4. Se login de conta antiga ou definição de senha retornar **404 / Rota não encontrada**, o código atual já contém `POST /api/auth/legacy-login` e `PUT /api/auth/password`. Faça redeploy do **Web Service** a partir do commit mais recente da branch `main`, confirme **Root Directory: `server`** e **Start Command: `npm start`**, e confira se `VITE_API_URL` aponta para a URL desse Web Service. O redeploy do Static Site sozinho não atualiza a API.
+4. Contas antigas sem senha não podem mais entrar com e-mail e WhatsApp. Os registros e e-mails existentes continuam no banco `CalculoObras` até que sejam removidos manualmente; faça e verifique um backup antes de limpar esse banco. Uma sessão antiga ainda autenticada pode definir senha pela tela. Para atualizar a API, faça redeploy do **Web Service** a partir do commit mais recente da branch `main`, confirme **Root Directory: `server`** e **Start Command: `npm start`**, e confira se `VITE_API_URL` aponta para esse serviço. O redeploy do Static Site sozinho não atualiza a API.
 
 ## Deploy no Render (conta da Fox Tail)
 
@@ -117,9 +127,11 @@ Ou use o `render.yaml` na raiz (Blueprint): no Render, **New → Blueprint**, ap
 - `POST /api/auth/register` `{name, email, whatsapp, password}` → `{token, user}`
 - `POST /api/auth/login` `{email, password}` → `{token, user}`
 - `POST /api/auth/google` `{credential}` → `{token, user}` (requer `GOOGLE_CLIENT_ID`)
-- `POST /api/auth/legacy-login` `{email, whatsapp}` → acesso temporário a contas antigas ainda sem senha
 - `PUT /api/auth/password` `{password}` (Bearer) → define a senha da conta autenticada
 - `GET /api/auth/me` (Bearer)
+- `GET /api/admin/overview` (Bearer Admin) → contagens de contas, obras e orçamentos, incluindo demonstrações
+- `GET /api/admin/users?page=1&limit=20`, `GET /api/admin/obras?page=1&limit=20`, `GET /api/admin/budgets?page=1&limit=20` (Bearer Admin; `limit` máximo 50)
+- `GET /api/admin/budgets/:id` (Bearer Admin) → orçamento, itens e totais
 - `GET/POST /api/obras`, `GET/PUT/DELETE /api/obras/:id`
 - `GET/POST /api/budgets`, `GET/PUT/DELETE /api/budgets/:id`
 - `POST /api/budgets/:id/items`, `DELETE /api/budgets/:id/items/:itemId`

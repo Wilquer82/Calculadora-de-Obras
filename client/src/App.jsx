@@ -1,4 +1,35 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Building2,
+  BrickWall,
+  Calculator,
+  ClipboardList,
+  Columns3,
+  Construction,
+  Cuboid,
+  Droplets,
+  Fence,
+  Footprints,
+  Grid2X2,
+  HardHat,
+  House,
+  LandPlot,
+  Layers,
+  LayoutGrid,
+  Mountain,
+  Paintbrush,
+  PaintBucket,
+  PaintRoller,
+  PanelTop,
+  PanelsTopLeft,
+  Ruler,
+  ShieldCheck,
+  TreePine,
+  Toilet,
+  Users,
+  Wrench,
+  Zap,
+} from 'lucide-react';
 import { CALCULATORS, CALCULATOR_GROUPS, formatBR, parseNumber, clampLoss } from './calculations.js';
 import {
   createBudget,
@@ -6,11 +37,13 @@ import {
   deleteBudget,
   demo,
   getBudget,
+  getAdminBudget,
+  getAdminOverview,
   getToken,
+  listAdminRecords,
   listBudgets,
   listObras,
   login,
-  loginLegacy,
   loginWithGoogle,
   logout,
   me,
@@ -37,6 +70,11 @@ function waLink(phone, text) {
 
 function brl(value) {
   return `R$ ${formatBR(Number(value) || 0)}`;
+}
+
+function formatDate(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 'Data indisponível' : date.toLocaleDateString('pt-BR');
 }
 
 function normalizeSearchText(value) {
@@ -122,14 +160,48 @@ const GROUP_DESCRIPTIONS = {
   'Instalações e serviços': 'Água, elétrica, madeira, terra e mão de obra',
 };
 
-function AppIcon({ name }) {
-  const paths = {
-    calculator: <><rect x="5" y="3" width="14" height="18" rx="2" /><path d="M8 7h8M8 11h2m4 0h2m-8 4h2m4 0h2m-8 3h2m4 0h2" /></>,
-    building: <><path d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-5h6v5M8 9h1m6 0h1m-8 3h1m6 0h1" /></>,
-    clipboard: <><rect x="5" y="4" width="14" height="17" rx="2" /><path d="M9 4.5h6V7H9zM8 11h8m-8 4h8m-8 4h5" /></>,
-    grid: <><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></>,
-  };
-  return <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name] || paths.grid}</svg>;
+const CALCULATOR_ICONS = {
+  parede: BrickWall,
+  concreto: Cuboid,
+  reboco: PaintRoller,
+  contrapiso: Layers,
+  ferragem: Ruler,
+  colunas: Columns3,
+  fundacao: LandPlot,
+  vigas: Construction,
+  laje: PanelsTopLeft,
+  escada: Footprints,
+  piso: Grid2X2,
+  chapisco: Paintbrush,
+  pintura: PaintBucket,
+  telhado: House,
+  gesso: PanelTop,
+  azulejo: LayoutGrid,
+  impermeabilizacao: ShieldCheck,
+  fossa: Toilet,
+  eletrica: Zap,
+  hidraulica: Droplets,
+  madeira: TreePine,
+  terraplanagem: Mountain,
+  'mao-de-obra': HardHat,
+  arrimo: Fence,
+};
+
+const GROUP_ICONS = {
+  'Estrutura e fundação': Construction,
+  'Alvenaria e revestimento': BrickWall,
+  'Cobertura e circulação': House,
+  'Instalações e serviços': Wrench,
+};
+
+function CalculatorIcon({ id }) {
+  const Icon = CALCULATOR_ICONS[id] || Calculator;
+  return <Icon className="icon" strokeWidth={1.8} aria-hidden="true" />;
+}
+
+function GroupIcon({ group }) {
+  const Icon = GROUP_ICONS[group] || Calculator;
+  return <Icon className="icon" strokeWidth={1.8} aria-hidden="true" />;
 }
 
 function buildBudgetText({ budget, items, showPrices, laborTotal }) {
@@ -176,7 +248,6 @@ export default function App() {
   const [authForm, setAuthForm] = useState({ name: '', email: '', whatsapp: '', password: '' });
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
-  const [legacyLogin, setLegacyLogin] = useState(false);
   const [passwordForm, setPasswordForm] = useState({ password: '', confirm: '' });
   const [passwordMessage, setPasswordMessage] = useState('');
   const [passwordMessageKind, setPasswordMessageKind] = useState('status');
@@ -220,6 +291,20 @@ export default function App() {
   const [waTarget, setWaTarget] = useState('cliente'); // cliente | profissional | ambos
   const [waSentNote, setWaSentNote] = useState('');
   const [waSentNoteKind, setWaSentNoteKind] = useState('status');
+  const [adminOverview, setAdminOverview] = useState(null);
+  const [adminOverviewLoading, setAdminOverviewLoading] = useState(false);
+  const [adminOverviewError, setAdminOverviewError] = useState('');
+  const [adminSection, setAdminSection] = useState('users');
+  const [adminPage, setAdminPage] = useState(1);
+  const [adminListData, setAdminListData] = useState(null);
+  const [adminListLoading, setAdminListLoading] = useState(false);
+  const [adminListError, setAdminListError] = useState('');
+  const [adminBudgetDetailId, setAdminBudgetDetailId] = useState('');
+  const [adminBudgetDetail, setAdminBudgetDetail] = useState(null);
+  const [adminBudgetDetailLoading, setAdminBudgetDetailLoading] = useState(false);
+  const [adminBudgetDetailError, setAdminBudgetDetailError] = useState('');
+  const [adminRefreshKey, setAdminRefreshKey] = useState(0);
+  const adminDetailRequestId = useRef(0);
 
   async function handleSetPassword(e) {
     e.preventDefault();
@@ -266,6 +351,36 @@ export default function App() {
     setWaSentNoteKind(kind);
   }
 
+  function acceptAuthenticatedUser(authenticatedUser) {
+    setUser(authenticatedUser);
+    setTab(authenticatedUser.isAdmin ? 'admin' : 'calculadoras');
+  }
+
+  async function toggleAdminBudget(id) {
+    if (adminBudgetDetailId === id) {
+      adminDetailRequestId.current += 1;
+      setAdminBudgetDetailId('');
+      setAdminBudgetDetail(null);
+      setAdminBudgetDetailError('');
+      return;
+    }
+    const requestId = ++adminDetailRequestId.current;
+    setAdminBudgetDetailId(id);
+    setAdminBudgetDetail(null);
+    setAdminBudgetDetailLoading(true);
+    setAdminBudgetDetailError('');
+    try {
+      const data = await getAdminBudget(id);
+      if (requestId === adminDetailRequestId.current) setAdminBudgetDetail(data);
+    } catch (err) {
+      if (requestId === adminDetailRequestId.current) {
+        setAdminBudgetDetailError(err.message || 'Não foi possível carregar os itens deste orçamento.');
+      }
+    } finally {
+      if (requestId === adminDetailRequestId.current) setAdminBudgetDetailLoading(false);
+    }
+  }
+
   useEffect(() => {
     async function boot() {
       if (!getToken()) {
@@ -275,6 +390,7 @@ export default function App() {
       try {
         const data = await me();
         setUser(data.user);
+        if (data.user.isAdmin) setTab('admin');
       } catch {
         logout();
         setUser(null);
@@ -287,7 +403,7 @@ export default function App() {
 
   useEffect(() => {
     const button = googleButtonRef.current;
-    if (checkingAuth || user || authMode !== 'login' || legacyLogin || !GOOGLE_CLIENT_ID || !button) return;
+    if (checkingAuth || user || authMode !== 'login' || !GOOGLE_CLIENT_ID || !button) return;
 
     let active = true;
     const renderGoogleButton = () => {
@@ -338,7 +454,7 @@ export default function App() {
       script.removeEventListener('error', handleScriptError);
       button.replaceChildren();
     };
-  }, [checkingAuth, user, authMode, legacyLogin]);
+  }, [checkingAuth, user, authMode]);
 
   useEffect(() => {
     if (!user) return undefined;
@@ -349,6 +465,46 @@ export default function App() {
       budgetsRequestId.current += 1;
     };
   }, [user]);
+
+  useEffect(() => {
+    if (!user?.isAdmin || tab !== 'admin') return undefined;
+    let active = true;
+    setAdminOverviewLoading(true);
+    setAdminOverviewError('');
+    getAdminOverview()
+      .then((data) => {
+        if (active) setAdminOverview(data);
+      })
+      .catch((err) => {
+        if (active) setAdminOverviewError(err.message || 'Não foi possível carregar os indicadores administrativos.');
+      })
+      .finally(() => {
+        if (active) setAdminOverviewLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.id, user?.isAdmin, tab, adminRefreshKey]);
+
+  useEffect(() => {
+    if (!user?.isAdmin || tab !== 'admin') return undefined;
+    let active = true;
+    setAdminListLoading(true);
+    setAdminListError('');
+    listAdminRecords(adminSection, adminPage)
+      .then((data) => {
+        if (active) setAdminListData(data);
+      })
+      .catch((err) => {
+        if (active) setAdminListError(err.message || 'Não foi possível carregar os registros.');
+      })
+      .finally(() => {
+        if (active) setAdminListLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.id, user?.isAdmin, tab, adminSection, adminPage, adminRefreshKey]);
 
   useEffect(() => {
     if (!hasDraftContent(draft)) return undefined;
@@ -398,6 +554,7 @@ export default function App() {
   const isDemo = !!user?.isDemo;
   const demoUsed = demoLimit ? demoLimit.used : isDemo ? budgets.length : 0;
   const demoLimitReached = isDemo && demoUsed >= DEMO_BUDGET_LIMIT;
+  const adminRecords = adminListData?.[adminSection] || [];
 
   function toggleGroup(group) {
     setExpandedGroups((prev) => (prev[group] ? {} : { [group]: true }));
@@ -495,13 +652,11 @@ export default function App() {
         if (!authForm.name.trim()) throw new Error('Informe o nome.');
         const data = await register(authForm);
         if (!data || !data.user) throw new Error('A API não devolveu os dados da conta. Confira a variável VITE_API_URL no Static Site do Render.');
-        setUser(data.user);
+        acceptAuthenticatedUser(data.user);
       } else {
-        const data = legacyLogin
-          ? await loginLegacy({ email: authForm.email, whatsapp: authForm.whatsapp })
-          : await login({ email: authForm.email, password: authForm.password });
+        const data = await login({ email: authForm.email, password: authForm.password });
         if (!data || !data.user) throw new Error('A API não devolveu os dados de acesso. Confira a variável VITE_API_URL no Static Site do Render.');
-        setUser(data.user);
+        acceptAuthenticatedUser(data.user);
       }
     } catch (err) {
       setAuthError(err.message || 'Não foi possível entrar. Confira suas credenciais.');
@@ -516,7 +671,7 @@ export default function App() {
     try {
       const data = await loginWithGoogle(credential);
       if (!data || !data.user) throw new Error('A API não devolveu os dados de acesso Google. Confira as variáveis de ambiente no Render.');
-      setUser(data.user);
+      acceptAuthenticatedUser(data.user);
     } catch (err) {
       setAuthError(err.message || 'Não foi possível entrar com Google.');
     } finally {
@@ -527,8 +682,10 @@ export default function App() {
   function handleLogout() {
     obrasRequestId.current += 1;
     budgetsRequestId.current += 1;
+    adminDetailRequestId.current += 1;
     logout();
     setUser(null);
+    setTab('calculadoras');
     setBudgets([]);
     setObras([]);
     setObrasLoading(false);
@@ -537,6 +694,10 @@ export default function App() {
     setBudgetsError('');
     setBudgetDetail(null);
     setDemoLimit(null);
+    setAdminOverview(null);
+    setAdminListData(null);
+    setAdminBudgetDetailId('');
+    setAdminBudgetDetail(null);
   }
 
   async function handleDemo() {
@@ -549,7 +710,7 @@ export default function App() {
           'Não foi possível entrar no modo Demonstração: a API não devolveu os dados de acesso. Confira a variável VITE_API_URL no Static Site do Render.',
         );
       }
-      setUser(data.user);
+      acceptAuthenticatedUser(data.user);
     } catch (err) {
       // Erro amigável na tela, sem quebrar o app: o usuário continua na
       // tela de login e pode tentar de novo depois de ajustar o Render.
@@ -783,60 +944,30 @@ export default function App() {
                 />
               </div>
             )}
-            {authMode === 'cadastro' || !legacyLogin ? (
-              <div className="field">
-                <label htmlFor="auth-password">Senha</label>
-                <input
-                  id="auth-password"
-                  type="password"
-                  required
-                  minLength={12}
-                  maxLength={128}
-                  value={authForm.password}
-                  onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
-                  autoComplete={authMode === 'cadastro' ? 'new-password' : 'current-password'}
-                />
-                {authMode === 'cadastro' && <span className="muted small">Use pelo menos 12 caracteres.</span>}
-              </div>
-            ) : (
-              <div className="field">
-                <label htmlFor="auth-legacy-whatsapp">WhatsApp cadastrado</label>
-                <input
-                  id="auth-legacy-whatsapp"
-                  type="tel"
-                  inputMode="tel"
-                  required
-                  value={authForm.whatsapp}
-                  onChange={(e) => setAuthForm({ ...authForm, whatsapp: e.target.value })}
-                  placeholder="(19) 99999-9999"
-                  autoComplete="tel"
-                />
-              </div>
-            )}
+            <div className="field">
+              <label htmlFor="auth-password">Senha</label>
+              <input
+                id="auth-password"
+                type="password"
+                required
+                minLength={12}
+                maxLength={128}
+                value={authForm.password}
+                onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
+                autoComplete={authMode === 'cadastro' ? 'new-password' : 'current-password'}
+              />
+              {authMode === 'cadastro' && <span className="muted small">Use pelo menos 12 caracteres.</span>}
+            </div>
             {authError && <p className="error" role="alert">{authError}</p>}
             <button className="btn btn-block" type="submit" disabled={authLoading}>
               {authLoading ? 'Aguarde…' : authMode === 'cadastro' ? 'Criar conta' : 'Entrar'}
             </button>
           </form>
-          {authMode === 'login' && !legacyLogin && GOOGLE_CLIENT_ID && (
+          {authMode === 'login' && GOOGLE_CLIENT_ID && (
             <div className="google-login">
               <p className="muted small">ou continue com</p>
               <div ref={googleButtonRef} className="google-login-button" />
             </div>
-          )}
-          {authMode === 'login' && (
-            <p className="small">
-              <button
-                type="button"
-                className="btn ghost"
-                onClick={() => {
-                  setLegacyLogin((current) => !current);
-                  setAuthError('');
-                }}
-              >
-                {legacyLogin ? 'Voltar ao acesso por senha' : 'Minha conta antiga ainda não tem senha'}
-              </button>
-            </p>
           )}
           <p>
             {authMode === 'cadastro' ? 'Já tem conta? ' : 'Ainda não tem conta? '}
@@ -926,20 +1057,198 @@ export default function App() {
 
       <nav className="tabs" aria-label="Abas principais">
         <button type="button" className={tab === 'calculadoras' ? 'active' : ''} onClick={() => setTab('calculadoras')} aria-current={tab === 'calculadoras' ? 'page' : undefined}>
-          <AppIcon name="calculator" /><span>Calcular</span>
+          <Calculator className="icon" strokeWidth={1.8} aria-hidden="true" /><span>Calcular</span>
         </button>
         <button type="button" className={tab === 'obras' ? 'active' : ''} onClick={() => setTab('obras')} aria-current={tab === 'obras' ? 'page' : undefined}>
-          <AppIcon name="building" /><span>Obras{obras.length ? ` (${obras.length})` : ''}</span>
+          <Building2 className="icon" strokeWidth={1.8} aria-hidden="true" /><span>Obras{obras.length ? ` (${obras.length})` : ''}</span>
         </button>
         <button type="button" className={tab === 'orcamentos' ? 'active' : ''} onClick={() => setTab('orcamentos')} aria-current={tab === 'orcamentos' ? 'page' : undefined}>
-          <AppIcon name="clipboard" /><span>Orçamentos{budgets.length ? ` (${budgets.length})` : ''}</span>
+          <ClipboardList className="icon" strokeWidth={1.8} aria-hidden="true" /><span>Orçamentos{budgets.length ? ` (${budgets.length})` : ''}</span>
         </button>
+        {user.isAdmin && (
+          <button type="button" className={tab === 'admin' ? 'active' : ''} onClick={() => setTab('admin')} aria-current={tab === 'admin' ? 'page' : undefined}>
+            <ShieldCheck className="icon" strokeWidth={1.8} aria-hidden="true" /><span>Admin</span>
+          </button>
+        )}
       </nav>
+
+      {tab === 'admin' && user.isAdmin && (
+        <main className="admin-dashboard">
+          <section className="card">
+            <div className="row-between admin-heading">
+              <div>
+                <p className="eyebrow">Visão geral</p>
+                <h2>Painel administrativo</h2>
+                <p className="muted small">Acesso global somente para leitura. As contagens incluem contas e registros de demonstração.</p>
+              </div>
+              <button type="button" className="btn ghost" onClick={() => setAdminRefreshKey((key) => key + 1)}>
+                Atualizar
+              </button>
+            </div>
+            {adminOverviewError && <p className="error" role="alert">{adminOverviewError}</p>}
+            {adminOverviewLoading && !adminOverview && <p className="muted" role="status">Carregando indicadores…</p>}
+            {adminOverview && (
+              <div className="admin-stat-grid" aria-busy={adminOverviewLoading}>
+                <article className="admin-stat">
+                  <Users className="icon" aria-hidden="true" />
+                  <span>Contas cadastradas</span>
+                  <strong>{adminOverview.registeredUsers}</strong>
+                </article>
+                <article className="admin-stat">
+                  <Users className="icon" aria-hidden="true" />
+                  <span>Sessões de demonstração</span>
+                  <strong>{adminOverview.demoSessions}</strong>
+                </article>
+                <article className="admin-stat">
+                  <Building2 className="icon" aria-hidden="true" />
+                  <span>Obras</span>
+                  <strong>{adminOverview.obras}</strong>
+                </article>
+                <article className="admin-stat">
+                  <ClipboardList className="icon" aria-hidden="true" />
+                  <span>Orçamentos — contas</span>
+                  <strong>{adminOverview.registeredBudgets}</strong>
+                </article>
+                <article className="admin-stat">
+                  <ClipboardList className="icon" aria-hidden="true" />
+                  <span>Orçamentos — demonstração</span>
+                  <strong>{adminOverview.demoBudgets}</strong>
+                </article>
+                <article className="admin-stat">
+                  <ClipboardList className="icon" aria-hidden="true" />
+                  <span>Total de orçamentos</span>
+                  <strong>{adminOverview.budgets}</strong>
+                </article>
+              </div>
+            )}
+          </section>
+
+          <section className="card">
+            <h2>Cadastros e registros</h2>
+            <div className="admin-section-tabs" role="group" aria-label="Tipo de registro administrativo">
+              {[
+                ['users', 'Cadastros', Users],
+                ['obras', 'Obras', Building2],
+                ['budgets', 'Orçamentos', ClipboardList],
+              ].map(([section, label, Icon]) => (
+                <button
+                  type="button"
+                  key={section}
+                  className={adminSection === section ? 'active' : ''}
+                  onClick={() => {
+                    setAdminSection(section);
+                    setAdminPage(1);
+                    setAdminBudgetDetailId('');
+                    setAdminBudgetDetail(null);
+                    setAdminBudgetDetailError('');
+                  }}
+                  aria-pressed={adminSection === section}
+                >
+                  <Icon className="icon" aria-hidden="true" />
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {adminListError && (
+              <div className="notice" role="alert">
+                <p className="error">{adminListError}</p>
+                <button type="button" className="btn ghost" onClick={() => setAdminRefreshKey((key) => key + 1)}>Tentar novamente</button>
+              </div>
+            )}
+            {adminListLoading && <p className="muted" role="status">Carregando registros…</p>}
+            {!adminListLoading && !adminListError && adminListData && (
+              <>
+                <div className="admin-record-list" aria-busy={adminListLoading}>
+                  {adminRecords.length === 0 && <p className="muted">Nenhum registro encontrado.</p>}
+                  {adminSection === 'users' && adminRecords.map((record) => (
+                    <article className="list-item admin-record" key={record._id}>
+                      <div className="row-between">
+                        <h3>{record.name}</h3>
+                        <span className="badge">{record.isDemo ? 'Demonstração' : record.role === 'admin' ? 'Administrador' : 'Conta'}</span>
+                      </div>
+                      <p className="muted small">{record.email}{record.whatsapp ? ` · WhatsApp: ${record.whatsapp}` : ''}</p>
+                      <p className="muted small">Cadastro em {formatDate(record.createdAt)}</p>
+                    </article>
+                  ))}
+                  {adminSection === 'obras' && adminRecords.map((record) => (
+                    <article className="list-item admin-record" key={record._id}>
+                      <div className="row-between">
+                        <h3>{record.name}</h3>
+                        {record.userId?.isDemo && <span className="badge">Demonstração</span>}
+                      </div>
+                      <p className="muted small">Conta: {record.userId?.name || 'Indisponível'} · {record.userId?.email || 'sem e-mail'}</p>
+                      <p className="muted small">
+                        {record.clientName ? `Cliente: ${record.clientName} · ` : ''}{record.address ? `${record.address} · ` : ''}{record.status || 'ativa'} · {formatDate(record.createdAt)}
+                      </p>
+                    </article>
+                  ))}
+                  {adminSection === 'budgets' && adminRecords.map((record) => (
+                    <article className="list-item admin-record" key={record._id}>
+                      <div className="row-between">
+                        <h3>{record.title || 'Orçamento sem título'}</h3>
+                        {record.userId?.isDemo && <span className="badge">Demonstração</span>}
+                      </div>
+                      <p className="muted small">
+                        Conta: {record.userId?.name || 'Indisponível'} · {record.userId?.email || 'sem e-mail'}
+                      </p>
+                      <p className="muted small">
+                        {record.kind} · {record.status} · {record.clientName ? `Cliente: ${record.clientName} · ` : ''}{formatDate(record.createdAt)}
+                      </p>
+                      <button type="button" className="btn ghost" onClick={() => toggleAdminBudget(record._id)}>
+                        {adminBudgetDetailId === record._id ? 'Ocultar detalhes' : 'Ver orçamento e itens'}
+                      </button>
+                      {adminBudgetDetailId === record._id && (
+                        <div className="admin-budget-detail">
+                          {adminBudgetDetailLoading && <p className="muted" role="status">Carregando itens…</p>}
+                          {adminBudgetDetailError && <p className="error" role="alert">{adminBudgetDetailError}</p>}
+                          {adminBudgetDetail && (
+                            <>
+                              {adminBudgetDetail.budget.notes && <p>{adminBudgetDetail.budget.notes}</p>}
+                              {adminBudgetDetail.items.length === 0 && <p className="muted">Este orçamento não tem itens.</p>}
+                              {adminBudgetDetail.items.map((item) => (
+                                <div className="row-between admin-budget-item" key={item._id}>
+                                  <span>{item.label} · {formatBR(Number(item.qty) || 0)} {item.unit || ''}</span>
+                                  <strong>{brl(item.total)}</strong>
+                                </div>
+                              ))}
+                              <div className="row-between admin-budget-total">
+                                <span>Materiais: {brl(adminBudgetDetail.itemsTotal)} · Mão de obra: {brl(adminBudgetDetail.laborTotal)}</span>
+                                <strong>Total: {brl(adminBudgetDetail.total)}</strong>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </article>
+                  ))}
+                </div>
+                <div className="row-between admin-pagination">
+                  <button type="button" className="btn ghost" disabled={adminPage <= 1} onClick={() => setAdminPage((page) => page - 1)}>
+                    Anterior
+                  </button>
+                  <span className="muted small">
+                    Página {adminListData.page} de {Math.max(1, adminListData.pages)} · {adminListData.total} registros
+                  </span>
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    disabled={adminPage >= adminListData.pages}
+                    onClick={() => setAdminPage((page) => page + 1)}
+                  >
+                    Próxima
+                  </button>
+                </div>
+              </>
+            )}
+          </section>
+        </main>
+      )}
 
       {tab === 'calculadoras' && (
         <>
         <section className="selected-calc-card" aria-live="polite">
-          <AppIcon name="grid" />
+          <CalculatorIcon id={selectedCalc.id} />
           <div>
             <p className="eyebrow">Calculadora em uso — resumo sempre visível</p>
             <h2>{selectedCalc.name}</h2>
@@ -978,7 +1287,10 @@ export default function App() {
                 <section className={`group${hasSelected ? ' has-selected' : ''}`} key={group}>
                   <button type="button" className="group-toggle" onClick={() => toggleGroup(group)} aria-expanded={open}>
                     <span className="group-heading">
-                      <strong>{group}</strong>
+                      <span className="group-title">
+                        <GroupIcon group={group} />
+                        <strong>{group}</strong>
+                      </span>
                       <span className="group-description">{GROUP_DESCRIPTIONS[group] || `${list.length} calculadoras`}</span>
                     </span>
                     <span className="group-trailing">
@@ -996,7 +1308,7 @@ export default function App() {
                           onClick={() => selectCalculator(calc)}
                           aria-pressed={calc.id === selectedCalcId}
                         >
-                          <AppIcon name="grid" />
+                          <CalculatorIcon id={calc.id} />
                           <strong>{calc.name}</strong>
                           <span>{CALCULATOR_DESCRIPTIONS[calc.id] || calc.group}</span>
                         </button>

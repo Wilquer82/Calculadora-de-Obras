@@ -132,23 +132,34 @@ export async function loginWithGoogle(credential) {
   return data;
 }
 
-export async function loginLegacy({ email, whatsapp }) {
-  const data = await request('/auth/legacy-login', {
-    method: 'POST',
-    body: { email, whatsapp },
-    auth: false,
-  });
-  requireToken(data, 'acessar conta antiga');
-  setToken(data.token);
-  return data;
-}
-
 export async function setPassword(password) {
   return request('/auth/password', { method: 'PUT', body: { password } });
 }
 
 export async function me() {
   return request('/auth/me');
+}
+
+// --- Administração ---------------------------------------------------------
+const ADMIN_COLLECTION_PATHS = {
+  users: '/admin/users',
+  obras: '/admin/obras',
+  budgets: '/admin/budgets',
+};
+
+export async function getAdminOverview() {
+  return request('/admin/overview');
+}
+
+export async function listAdminRecords(collection, page = 1, limit = 20) {
+  const path = ADMIN_COLLECTION_PATHS[collection];
+  if (!path) throw new Error('Lista administrativa inválida.');
+  const query = new URLSearchParams({ page: String(page), limit: String(limit) });
+  return request(`${path}?${query}`);
+}
+
+export async function getAdminBudget(id) {
+  return request(`/admin/budgets/${encodeURIComponent(id)}`);
 }
 
 // Modo Demonstração: entra numa conta isolada, limitada a 15 orçamentos.
