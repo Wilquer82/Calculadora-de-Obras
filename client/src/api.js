@@ -2,7 +2,7 @@
 // Em dev, o Vite faz proxy de /api para http://localhost:5000.
 // O token JWT fica em localStorage; o login aceita senha ou credencial Google.
 
-const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+const API_BASE = (import.meta.env?.VITE_API_URL || '').replace(/\/$/, '');
 const TOKEN_KEY = 'calculadora-obra-token';
 
 export function getToken() {
@@ -54,6 +54,14 @@ async function request(path, { method = 'GET', body, auth = true } = {}) {
     parsedJson = false;
   }
   if (!parsedJson) {
+    if (res.status === 404) {
+      const err = new Error(
+        `A rota ${method} /api${path} não existe no back-end (404). Confira se o serviço Web do Render está atualizado, usa a pasta server e se VITE_API_URL aponta para esse serviço.`,
+      );
+      err.status = res.status;
+      err.data = null;
+      throw err;
+    }
     // Resposta OK mas sem JSON: quase sempre o front chamou o próprio
     // Static Site (VITE_API_URL vazia/errada) e recebeu a página HTML
     // index com 200, em vez da resposta JSON do back-end.
@@ -65,8 +73,10 @@ async function request(path, { method = 'GET', body, auth = true } = {}) {
     throw err;
   }
   if (!res.ok) {
-    const message =
-      (data && (data.error || data.message)) || `Erro ${res.status} ao chamar ${path}.`;
+    const isMissingRoute = res.status === 404 && data?.error === 'Rota não encontrada.';
+    const message = isMissingRoute
+      ? `A rota ${method} /api${path} não existe no back-end (404). Confira se o serviço Web do Render está atualizado, usa a pasta server e se VITE_API_URL aponta para esse serviço.`
+      : (data && (data.error || data.message)) || `Erro ${res.status} ao chamar ${path}.`;
     const err = new Error(message);
     err.status = res.status;
     err.data = data;

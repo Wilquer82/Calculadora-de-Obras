@@ -1,1 +1,28 @@
-{"background_color":"#111110","description":"Quantitativos de materiais, obras e orçamentos.","display":"standalone","icons":[{"sizes":"192x192","src":"/icon-192.png","type":"image/png"},{"sizes":"512x512","src":"/icon-512.png","type":"image/png"}],"lang":"pt-BR","name":"Calculadora de Obra","short_name":"Calc. Obra","start_url":"/","theme_color":"#ff781f"}
+{
+  "background_color": "#111110",
+  "description": "Quantitativos de materiais, obras e orçamentos.",
+  "display": "standalone",
+  "icons": [
+    {
+      "sizes": "192x192",
+      "src": "/icon-192.png",
+      "type": "image/png"
+    },
+    {
+      "sizes": "512x512",
+      "src": "/icon-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "512x512",
+      "src": "/icon-maskable-512.png",
+      "type": "image/png"
+    }
+  ],
+  "lang": "pt-BR",
+  "name": "Calculadora de Obra",
+  "short_name": "Calc. Obra",
+  "start_url": "/",
+  "theme_color": "#ff781f"
+}
