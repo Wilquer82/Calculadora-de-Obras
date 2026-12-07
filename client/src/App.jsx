@@ -26,7 +26,6 @@ import {
   ShieldCheck,
   TreePine,
   Toilet,
-  Users,
   Wrench,
   Zap,
 } from 'lucide-react';
