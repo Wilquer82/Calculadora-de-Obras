@@ -3,16 +3,20 @@ const express = require('express');
 const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 const cors = require('cors');
+const { OAuth2Client } = require('google-auth-library');
+const { randomBytes, randomUUID, scrypt, timingSafeEqual } = require('node:crypto');
+const { promisify } = require('node:util');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 const MONGODB_URI = process.env.MONGODB_URI;
 const MONGODB_DATABASE = 'CalculoObras';
 const SESSION_SECRET = process.env.SESSION_SECRET;
-const CLIENT_URL = process.env.CLIENT_URL || 'http://localhost:5173';
-
-if (!MONGODB_URI) console.warn('[server] MONGODB_URI não definido no .env');
-if (!SESSION_SECRET) console.warn('[server] SESSION_SECRET não definido no .env');
+const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID;
+const googleOAuthClient = new OAuth2Client();
+const scryptAsync = promisify(scrypt);
+const PASSWORD_MIN_LENGTH = 12;
+const PASSWORD_MAX_LENGTH = 128;
 
 const CLIENT_URLS = String(process.env.CLIENT_URL || 'http://localhost:5173')
   .split(',')
@@ -22,11 +26,8 @@ const CLIENT_URLS = String(process.env.CLIENT_URL || 'http://localhost:5173')
 // ---------------------------------------------------------------------------
 // Modo Demonstração
 // ---------------------------------------------------------------------------
-// Modo Demonstração = conta de demonstração (sem cadastro próprio). Quem entra
-// sem login usa a conta demo, compartilhada, e só pode criar 15 orçamentos.
-// Usuários com conta própria (login por e-mail + WhatsApp) não têm limite.
+// Cada sessão de demonstração usa uma conta isolada e tem limite de 15 orçamentos.
 const DEMO_BUDGET_LIMIT = 15;
-const DEMO_EMAIL = 'demo@calculadora-de-obra.local';
 const DEMO_NAME = 'Demonstração';
 const DEMO_WHATSAPP = '00000000000';
 
@@ -39,6 +40,30 @@ app.use(express.json());
 const normalizeEmail = (email) => String(email || '').trim().toLowerCase();
 const normalizeWhatsapp = (whatsapp) => String(whatsapp || '').replace(/\D/g, '');
 
+function validatePassword(password) {
+  if (typeof password !== 'string' || password.length < PASSWORD_MIN_LENGTH || password.length > PASSWORD_MAX_LENGTH) {
+    return `A senha deve ter entre ${PASSWORD_MIN_LENGTH} e ${PASSWORD_MAX_LENGTH} caracteres.`;
+  }
+  return null;
+}
+
+async function hashPassword(password) {
+  const salt = randomBytes(16);
+  const derivedKey = await scryptAsync(password, salt, 64);
+  return `${salt.toString('base64')}:${derivedKey.toString('base64')}`;
+}
+
+async function verifyPassword(password, storedHash) {
+  if (typeof storedHash !== 'string') return false;
+  const [saltText, hashText, extra] = storedHash.split(':');
+  if (!saltText || !hashText || extra !== undefined) return false;
+  const salt = Buffer.from(saltText, 'base64');
+  const expected = Buffer.from(hashText, 'base64');
+  if (salt.length !== 16 || expected.length !== 64) return false;
+  const actual = await scryptAsync(password, salt, expected.length);
+  return timingSafeEqual(expected, actual);
+}
+
 const signToken = (userId) =>
   jwt.sign({ userId: String(userId) }, SESSION_SECRET, { expiresIn: '30d' });
 
@@ -48,6 +73,7 @@ const publicUser = (user) => ({
   email: user.email,
   whatsapp: user.whatsapp,
   isDemo: !!user.isDemo,
+  needsPassword: !user.passwordHash && !user.googleId && !user.isDemo,
   demoBudgetLimit: user.isDemo ? DEMO_BUDGET_LIMIT : null,
 });
 
@@ -58,11 +84,16 @@ const userSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true },
     email: { type: String, required: true, unique: true, lowercase: true, trim: true },
-    whatsapp: { type: String, required: true, trim: true }, // só dígitos
-    // Conta de demonstração: limite de 15 orçamentos (DEMO_BUDGET_LIMIT).
+    whatsapp: { type: String, default: '', trim: true }, // só dígitos
+    passwordHash: { type: String, default: null },
+    googleId: { type: String, default: null },
     isDemo: { type: Boolean, default: false },
   },
   { timestamps: true }
+);
+userSchema.index(
+  { googleId: 1 },
+  { unique: true, partialFilterExpression: { googleId: { $type: 'string' } } },
 );
 const User = mongoose.model('User', userSchema);
 
@@ -85,6 +116,7 @@ const Obra = mongoose.model('Obra', obraSchema);
 const budgetSchema = new mongoose.Schema(
   {
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
+    idempotencyKey: { type: String, trim: true },
     obraId: { type: mongoose.Schema.Types.ObjectId, ref: 'Obra', default: null },
     kind: { type: String, enum: ['avulso', 'parte', 'empreita'], required: true },
     etapa: { type: String, trim: true },
@@ -107,6 +139,10 @@ const budgetSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+budgetSchema.index(
+  { userId: 1, idempotencyKey: 1 },
+  { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } },
+);
 const Budget = mongoose.model('Budget', budgetSchema);
 
 const budgetItemSchema = new mongoose.Schema(
@@ -114,10 +150,10 @@ const budgetItemSchema = new mongoose.Schema(
     budgetId: { type: mongoose.Schema.Types.ObjectId, ref: 'Budget', required: true, index: true },
     category: { type: String, trim: true },
     label: { type: String, required: true, trim: true },
-    qty: { type: Number, required: true, default: 1 },
+    qty: { type: Number, required: true, default: 1, min: 0 },
     unit: { type: String, trim: true },
-    unitPrice: { type: Number, required: true, default: 0 },
-    total: { type: Number, required: true, default: 0 },
+    unitPrice: { type: Number, required: true, default: 0, min: 0 },
+    total: { type: Number, required: true, default: 0, min: 0 },
   },
   { timestamps: true }
 );
@@ -155,15 +191,21 @@ app.get('/api/health', (req, res) => {
 // ---------------------------------------------------------------------------
 app.post('/api/auth/register', async (req, res, next) => {
   try {
-    const { name, email, whatsapp } = req.body || {};
+    const { name, email, whatsapp, password } = req.body || {};
     const cleanEmail = normalizeEmail(email);
     const cleanWhatsapp = normalizeWhatsapp(whatsapp);
-    if (!name || !cleanEmail || !cleanWhatsapp) {
-      return res.status(400).json({ error: 'Informe name, email e whatsapp.' });
+    const passwordError = validatePassword(password);
+    if (!name || !cleanEmail || !cleanWhatsapp || passwordError) {
+      return res.status(400).json({ error: passwordError || 'Informe nome, e-mail e WhatsApp.' });
     }
     const existing = await User.findOne({ email: cleanEmail });
     if (existing) return res.status(409).json({ error: 'Já existe uma conta com esse e-mail.' });
-    const user = await User.create({ name: String(name).trim(), email: cleanEmail, whatsapp: cleanWhatsapp });
+    const user = await User.create({
+      name: String(name).trim(),
+      email: cleanEmail,
+      whatsapp: cleanWhatsapp,
+      passwordHash: await hashPassword(password),
+    });
     return res.status(201).json({ token: signToken(user._id), user: publicUser(user) });
   } catch (err) {
     if (err && err.code === 11000) return res.status(409).json({ error: 'Já existe uma conta com esse e-mail.' });
@@ -173,15 +215,12 @@ app.post('/api/auth/register', async (req, res, next) => {
 
 app.post('/api/auth/login', async (req, res, next) => {
   try {
-    const { email, whatsapp } = req.body || {};
+    const { email, password } = req.body || {};
     const cleanEmail = normalizeEmail(email);
-    const cleanWhatsapp = normalizeWhatsapp(whatsapp);
-    if (!cleanEmail || !cleanWhatsapp) {
-      return res.status(400).json({ error: 'Informe email e whatsapp.' });
-    }
+    if (!cleanEmail || typeof password !== 'string' || !password) return res.status(400).json({ error: 'Informe e-mail e senha.' });
     const user = await User.findOne({ email: cleanEmail });
-    if (!user || user.whatsapp !== cleanWhatsapp) {
-      return res.status(401).json({ error: 'E-mail ou WhatsApp incorretos.' });
+    if (!user || !user.passwordHash || !(await verifyPassword(password, user.passwordHash))) {
+      return res.status(401).json({ error: 'E-mail ou senha incorretos.' });
     }
     return res.json({ token: signToken(user._id), user: publicUser(user) });
   } catch (err) {
@@ -189,23 +228,101 @@ app.post('/api/auth/login', async (req, res, next) => {
   }
 });
 
-// Modo Demonstração: entra sem cadastro, numa conta de demonstração
-// compartilhada, limitada a 15 orçamentos. Não exige senha, e-mail ou
-// WhatsApp próprios — basta tocar em "Entrar no modo Demonstração".
+app.post('/api/auth/google', async (req, res, next) => {
+  if (!GOOGLE_CLIENT_ID) {
+    return res.status(503).json({ error: 'O login com Google ainda não está configurado neste serviço.' });
+  }
+
+  const { credential } = req.body || {};
+  if (typeof credential !== 'string' || credential.length === 0 || credential.length > 8192) {
+    return res.status(400).json({ error: 'Credencial Google inválida.' });
+  }
+
+  let payload;
+  try {
+    const ticket = await googleOAuthClient.verifyIdToken({
+      idToken: credential,
+      audience: GOOGLE_CLIENT_ID,
+    });
+    payload = ticket.getPayload();
+  } catch {
+    return res.status(401).json({ error: 'Não foi possível validar sua conta Google. Tente novamente.' });
+  }
+
+  if (!payload?.sub || !payload.email || payload.email_verified !== true) {
+    return res.status(401).json({ error: 'A conta Google precisa ter um e-mail verificado.' });
+  }
+
+  try {
+    const cleanEmail = normalizeEmail(payload.email);
+    let user = await User.findOne({ googleId: payload.sub });
+    let created = false;
+
+    if (!user) {
+      user = await User.findOne({ email: cleanEmail });
+      if (user?.isDemo) {
+        return res.status(409).json({ error: 'Não é possível vincular uma conta Google ao modo Demonstração.' });
+      }
+      if (user?.googleId && user.googleId !== payload.sub) {
+        return res.status(409).json({ error: 'Este e-mail já está vinculado a outra conta Google.' });
+      }
+
+      if (user) {
+        user.googleId = payload.sub;
+        await user.save();
+      } else {
+        user = await User.create({
+          name: String(payload.name || cleanEmail.split('@')[0]).trim(),
+          email: cleanEmail,
+          whatsapp: '',
+          googleId: payload.sub,
+        });
+        created = true;
+      }
+    }
+
+    return res.status(created ? 201 : 200).json({ token: signToken(user._id), user: publicUser(user) });
+  } catch (err) {
+    if (err && err.code === 11000) {
+      try {
+        const user = await User.findOne({ email: normalizeEmail(payload.email) });
+        if (user?.googleId === payload.sub) {
+          return res.json({ token: signToken(user._id), user: publicUser(user) });
+        }
+      } catch (lookupError) {
+        return next(lookupError);
+      }
+      return res.status(409).json({ error: 'Já existe uma conta vinculada a este e-mail.' });
+    }
+    return next(err);
+  }
+});
+
+app.post('/api/auth/legacy-login', async (req, res, next) => {
+  try {
+    const { email, whatsapp } = req.body || {};
+    const cleanEmail = normalizeEmail(email);
+    const cleanWhatsapp = normalizeWhatsapp(whatsapp);
+    if (!cleanEmail || !cleanWhatsapp) return res.status(400).json({ error: 'Informe e-mail e WhatsApp.' });
+    const user = await User.findOne({ email: cleanEmail });
+    if (!user || user.passwordHash || user.whatsapp !== cleanWhatsapp) {
+      return res.status(401).json({ error: 'Os dados não correspondem a uma conta antiga sem senha.' });
+    }
+    return res.json({ token: signToken(user._id), user: publicUser(user) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+// Modo Demonstração: gera uma conta isolada por sessão, limitada a 15 orçamentos.
 app.post('/api/auth/demo', async (req, res, next) => {
   try {
-    let demoUser = await User.findOne({ email: DEMO_EMAIL });
-    if (!demoUser) {
-      demoUser = await User.create({
-        name: DEMO_NAME,
-        email: DEMO_EMAIL,
-        whatsapp: DEMO_WHATSAPP,
-        isDemo: true,
-      });
-    } else if (!demoUser.isDemo) {
-      demoUser.isDemo = true;
-      await demoUser.save();
-    }
+    const demoUser = await User.create({
+      name: DEMO_NAME,
+      email: `demo+${randomUUID()}@calculadora-de-obra.local`,
+      whatsapp: DEMO_WHATSAPP,
+      isDemo: true,
+    });
     return res.json({ token: signToken(demoUser._id), user: publicUser(demoUser) });
   } catch (err) {
     return next(err);
@@ -216,6 +333,22 @@ app.get('/api/auth/me', auth, async (req, res, next) => {
   try {
     const user = await User.findById(req.userId);
     if (!user) return res.status(404).json({ error: 'Usuário não encontrado.' });
+    return res.json({ user: publicUser(user) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.put('/api/auth/password', auth, async (req, res, next) => {
+  try {
+    const { password } = req.body || {};
+    const passwordError = validatePassword(password);
+    if (passwordError) return res.status(400).json({ error: passwordError });
+    const user = await User.findById(req.userId);
+    if (!user) return res.status(404).json({ error: 'Usuário não encontrado.' });
+    if (user.isDemo) return res.status(403).json({ error: 'Contas de demonstração não podem definir senha.' });
+    user.passwordHash = await hashPassword(password);
+    await user.save();
     return res.json({ user: publicUser(user) });
   } catch (err) {
     return next(err);
@@ -287,15 +420,26 @@ app.put('/api/obras/:id', auth, async (req, res, next) => {
 });
 
 app.delete('/api/obras/:id', auth, async (req, res, next) => {
+  let session;
   try {
     if (!isValidId(req.params.id)) return res.status(404).json({ error: 'Obra não encontrada.' });
-    const obra = await Obra.findOneAndDelete({ _id: req.params.id, userId: req.userId });
+    session = await mongoose.startSession();
+    let obra;
+    await session.withTransaction(async () => {
+      obra = await Obra.findOneAndDelete({ _id: req.params.id, userId: req.userId }, { session });
+      if (!obra) return;
+      await Budget.updateMany(
+        { obraId: obra._id, userId: req.userId },
+        { $set: { obraId: null } },
+        { session },
+      );
+    });
     if (!obra) return res.status(404).json({ error: 'Obra não encontrada.' });
-    // Orçamentos da obra viram avulsos (obraId = null), não são apagados.
-    await Budget.updateMany({ obraId: obra._id, userId: req.userId }, { $set: { obraId: null, kind: 'avulso' } });
     return res.json({ ok: true });
   } catch (err) {
     return next(err);
+  } finally {
+    if (session) await session.endSession();
   }
 });
 
@@ -322,48 +466,103 @@ app.get('/api/budgets', auth, async (req, res, next) => {
 });
 
 app.post('/api/budgets', auth, async (req, res, next) => {
+  let session;
   try {
-    // Limite do modo Demonstração: no máximo 15 orçamentos. Atingido o
-    // limite, o 16º orçamento é recusado — o usuário precisa criar uma
-    // conta (ou entrar) para orçamentos ilimitados.
-    const user = await User.findById(req.userId);
-    if (user && user.isDemo) {
-      const used = await Budget.countDocuments({ userId: req.userId });
-      if (used >= DEMO_BUDGET_LIMIT) {
-        return res.status(403).json({
-          error: `Limite do modo Demonstração atingido: você já criou ${DEMO_BUDGET_LIMIT} orçamentos. Crie uma conta ou entre com e-mail e WhatsApp para criar orçamentos ilimitados.`,
-          demoLimit: { isDemo: true, limit: DEMO_BUDGET_LIMIT, used, remaining: 0 },
-        });
+    const body = req.body || {};
+    const idempotencyKey = typeof body.idempotencyKey === 'string' ? body.idempotencyKey.trim() : '';
+    if (idempotencyKey && (idempotencyKey.length < 8 || idempotencyKey.length > 128)) {
+      return res.status(400).json({ error: 'idempotencyKey deve ter entre 8 e 128 caracteres.' });
+    }
+    if (!body.kind) return res.status(400).json({ error: 'Informe kind (avulso, parte ou empreita).' });
+    if (body.items !== undefined && !Array.isArray(body.items)) {
+      return res.status(400).json({ error: 'items deve ser uma lista.' });
+    }
+    const items = body.items || [];
+    if (items.length > 200) return res.status(400).json({ error: 'O orçamento aceita no máximo 200 itens.' });
+    const normalizedItems = [];
+    for (const [index, item] of items.entries()) {
+      const label = String(item?.label || '').trim();
+      const qty = Number(item?.qty ?? 1);
+      const unitPrice = Number(item?.unitPrice ?? 0);
+      const total = qty * unitPrice;
+      if (!label) return res.status(400).json({ error: `Informe a descrição do item ${index + 1}.` });
+      if (!Number.isFinite(qty) || qty < 0 || !Number.isFinite(unitPrice) || unitPrice < 0 || !Number.isFinite(total)) {
+        return res.status(400).json({ error: `Quantidade ou preço inválido no item ${index + 1}.` });
+      }
+      normalizedItems.push({
+        category: item.category,
+        label,
+        qty,
+        unit: item.unit,
+        unitPrice,
+        total,
+      });
+    }
+    for (const key of ['laborValue', 'areaM2', 'deadlineDays']) {
+      if (body[key] !== undefined && body[key] !== null && body[key] !== '') {
+        const value = Number(body[key]);
+        if (!Number.isFinite(value) || value < 0) return res.status(400).json({ error: `${key} deve ser um número finito e não negativo.` });
       }
     }
-    const body = req.body || {};
-    if (!body.kind) return res.status(400).json({ error: 'Informe kind (avulso, parte ou empreita).' });
     if (body.obraId) {
       if (!isValidId(body.obraId)) return res.status(400).json({ error: 'obraId inválido.' });
       const obra = await Obra.findOne({ _id: body.obraId, userId: req.userId });
       if (!obra) return res.status(404).json({ error: 'Obra não encontrada.' });
     }
-    const budget = await Budget.create({
-      userId: req.userId,
-      obraId: body.obraId || null,
-      kind: body.kind,
-      etapa: body.etapa,
-      clientName: body.clientName,
-      clientPhone: body.clientPhone ? normalizeWhatsapp(body.clientPhone) : body.clientPhone,
-      proName: body.proName,
-      proPhone: body.proPhone ? normalizeWhatsapp(body.proPhone) : body.proPhone,
-      title: body.title,
-      laborType: body.laborType ?? null,
-      laborValue: body.laborValue ?? 0,
-      areaM2: body.areaM2 ?? null,
-      deadlineDays: body.deadlineDays ?? null,
-      deliveryDate: body.deliveryDate || null,
-      notes: body.notes,
-      status: body.status || 'rascunho',
+    if (idempotencyKey) {
+      const existing = await Budget.findOne({ userId: req.userId, idempotencyKey });
+      if (existing) return res.json({ budget: existing });
+    }
+
+    const user = await User.findById(req.userId);
+    if (!user) return res.status(401).json({ error: 'Conta não encontrada.' });
+    let budget;
+    let demoLimitError;
+    session = await mongoose.startSession();
+    await session.withTransaction(async () => {
+      if (user.isDemo) {
+        const used = await Budget.countDocuments({ userId: req.userId }).session(session);
+        if (used >= DEMO_BUDGET_LIMIT) {
+          demoLimitError = {
+            error: `Limite do modo Demonstração atingido: você já criou ${DEMO_BUDGET_LIMIT} orçamentos. Crie uma conta ou entre com e-mail e senha para criar orçamentos ilimitados.`,
+            demoLimit: { isDemo: true, limit: DEMO_BUDGET_LIMIT, used, remaining: 0 },
+          };
+          return;
+        }
+      }
+      [budget] = await Budget.create([{
+        userId: req.userId,
+        idempotencyKey: idempotencyKey || undefined,
+        obraId: body.obraId || null,
+        kind: body.kind,
+        etapa: body.etapa,
+        clientName: body.clientName,
+        clientPhone: body.clientPhone ? normalizeWhatsapp(body.clientPhone) : body.clientPhone,
+        proName: body.proName,
+        proPhone: body.proPhone ? normalizeWhatsapp(body.proPhone) : body.proPhone,
+        title: body.title,
+        laborType: body.laborType ?? null,
+        laborValue: body.laborValue ?? 0,
+        areaM2: body.areaM2 ?? null,
+        deadlineDays: body.deadlineDays ?? null,
+        deliveryDate: body.deliveryDate || null,
+        notes: body.notes,
+        status: body.status || 'rascunho',
+      }], { session });
+      if (normalizedItems.length) {
+        await BudgetItem.insertMany(normalizedItems.map((item) => ({ ...item, budgetId: budget._id })), { session });
+      }
     });
+    if (demoLimitError) return res.status(403).json(demoLimitError);
     return res.status(201).json({ budget });
   } catch (err) {
+    if (err && err.code === 11000 && req.body?.idempotencyKey) {
+      const existing = await Budget.findOne({ userId: req.userId, idempotencyKey: req.body.idempotencyKey });
+      if (existing) return res.json({ budget: existing });
+    }
     return next(err);
+  } finally {
+    if (session) await session.endSession();
   }
 });
 
@@ -411,14 +610,21 @@ app.put('/api/budgets/:id', auth, async (req, res, next) => {
 });
 
 app.delete('/api/budgets/:id', auth, async (req, res, next) => {
+  let session;
   try {
     if (!isValidId(req.params.id)) return res.status(404).json({ error: 'Orçamento não encontrado.' });
-    const budget = await Budget.findOneAndDelete({ _id: req.params.id, userId: req.userId });
+    session = await mongoose.startSession();
+    let budget;
+    await session.withTransaction(async () => {
+      budget = await Budget.findOneAndDelete({ _id: req.params.id, userId: req.userId }, { session });
+      if (budget) await BudgetItem.deleteMany({ budgetId: budget._id }, { session });
+    });
     if (!budget) return res.status(404).json({ error: 'Orçamento não encontrado.' });
-    await BudgetItem.deleteMany({ budgetId: budget._id });
     return res.json({ ok: true });
   } catch (err) {
     return next(err);
+  } finally {
+    if (session) await session.endSession();
   }
 });
 
@@ -428,18 +634,22 @@ app.post('/api/budgets/:id/items', auth, async (req, res, next) => {
     if (!isValidId(req.params.id)) return res.status(404).json({ error: 'Orçamento não encontrado.' });
     const budget = await Budget.findOne({ _id: req.params.id, userId: req.userId });
     if (!budget) return res.status(404).json({ error: 'Orçamento não encontrado.' });
-    const { category, label, qty, unit, unitPrice, total } = req.body || {};
+    const { category, label, qty, unit, unitPrice } = req.body || {};
     if (!label) return res.status(400).json({ error: 'Informe o label do item.' });
     const qtyNum = Number(qty ?? 1);
     const unitPriceNum = Number(unitPrice ?? 0);
+    const total = qtyNum * unitPriceNum;
+    if (!Number.isFinite(qtyNum) || qtyNum < 0 || !Number.isFinite(unitPriceNum) || unitPriceNum < 0 || !Number.isFinite(total)) {
+      return res.status(400).json({ error: 'Quantidade ou preço inválido.' });
+    }
     const item = await BudgetItem.create({
       budgetId: budget._id,
       category,
-      label,
+      label: String(label).trim(),
       qty: qtyNum,
       unit,
       unitPrice: unitPriceNum,
-      total: total != null ? Number(total) : qtyNum * unitPriceNum,
+      total,
     });
     return res.status(201).json({ item });
   } catch (err) {
@@ -480,12 +690,10 @@ app.use((err, req, res, next) => {
 // Conexão e boot
 // ---------------------------------------------------------------------------
 async function start() {
-  if (MONGODB_URI) {
-    await mongoose.connect(MONGODB_URI, { dbName: MONGODB_DATABASE });
-    console.log(`[server] MongoDB conectado ao banco ${MONGODB_DATABASE}.`);
-  } else {
-    console.warn('[server] Sem MONGODB_URI — subindo sem banco (rotas de dados vão falhar).');
-  }
+  if (!MONGODB_URI) throw new Error('MONGODB_URI não configurado. Defina essa variável no ambiente do servidor.');
+  if (!SESSION_SECRET || SESSION_SECRET.length < 32) throw new Error('SESSION_SECRET deve conter pelo menos 32 caracteres.');
+  await mongoose.connect(MONGODB_URI, { dbName: MONGODB_DATABASE });
+  console.log(`[server] MongoDB conectado ao banco ${MONGODB_DATABASE}.`);
   app.listen(PORT, () => console.log(`[server] Ouvindo na porta ${PORT}.`));
 }
 

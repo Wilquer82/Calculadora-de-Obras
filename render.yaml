@@ -11,9 +11,10 @@ services:
       - key: MONGODB_URI
         sync: false
       - key: SESSION_SECRET
-        sync: false
         generateValue: true
       - key: CLIENT_URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
         sync: false
 
   - type: web
@@ -24,4 +25,6 @@ services:
     staticPublishPath: ./dist
     envVars:
       - key: VITE_API_URL
+        sync: false
+      - key: VITE_GOOGLE_CLIENT_ID
         sync: false

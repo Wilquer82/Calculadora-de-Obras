@@ -552,6 +552,8 @@ const escada = {
     { key: 'espelho', label: 'Espelho — altura do degrau (cm)', type: 'number', def: 17.5, step: 0.5 },
     { key: 'piso', label: 'Piso — profundidade do degrau (cm)', type: 'number', def: 28, step: 1 },
     { key: 'largura', label: 'Largura da escada (m)', type: 'number', def: 1, step: 0.1 },
+    { key: 'patamarComprimento', label: 'Comprimento do patamar (m)', type: 'number', def: 1, step: 0.1, showWhen: { key: 'tipo', not: 'reta' } },
+    { key: 'patamarLargura', label: 'Largura do patamar (m)', type: 'number', def: 1, step: 0.1, showWhen: { key: 'tipo', not: 'reta' } },
   ],
   compute(values, lossPct) {
     const tipo = sel(values, 'tipo', 'reta');
@@ -559,31 +561,47 @@ const escada = {
     const espelhoCm = num(values, 'espelho', 17.5);
     const pisoCm = num(values, 'piso', 28);
     const largura = num(values, 'largura', 1);
+    if (altura <= 0 || espelhoCm <= 0 || pisoCm <= 0 || largura <= 0) {
+      throw new Error('Altura, espelho, piso e largura da escada devem ser maiores que zero.');
+    }
     const degraus = Math.max(1, Math.ceil((altura * 100) / espelhoCm));
     const espelhoReal = (altura * 100) / degraus;
     const projecao = ((degraus - 1) * pisoCm) / 100;
     const inclinada = Math.sqrt(projecao * projecao + altura * altura);
-    const vol = inclinada * largura * 0.1;
+    const hasLanding = ['l', 'u', 'patamar'].includes(tipo);
+    const patamarComprimento = hasLanding ? num(values, 'patamarComprimento', 1) : 0;
+    const patamarLargura = hasLanding ? num(values, 'patamarLargura', 1) : 0;
+    if (hasLanding && (patamarComprimento <= 0 || patamarLargura <= 0)) {
+      throw new Error('As dimensões do patamar devem ser maiores que zero.');
+    }
+    const areaPatamar = patamarComprimento * patamarLargura;
+    const vol = inclinada * largura * 0.1 + areaPatamar * 0.1;
     const acoKg = withLoss(vol * 90, lossPct);
-    const patamar = tipo === 'reta' ? 0 : 1;
+    const areaForma = inclinada * largura + areaPatamar;
     const items = [
       { label: 'Degraus', qty: degraus, unit: 'un' },
       { label: 'Espelho real de cada degrau', qty: round2(espelhoReal), unit: 'cm' },
       { label: 'Projeção horizontal', qty: round2(projecao), unit: 'm' },
-      { label: 'Concreto (laje inclinada 10 cm)', qty: withLoss(vol, lossPct), unit: 'm³' },
+      { label: 'Concreto (lance + patamar, 10 cm)', qty: withLoss(vol, lossPct), unit: 'm³' },
       { label: 'Aço estimado (90 kg/m³)', qty: acoKg, unit: 'kg' },
-      { label: 'Fôrma', qty: round2(inclinada * largura), unit: 'm²' },
+      { label: 'Fôrma (lance e patamar)', qty: round2(areaForma), unit: 'm²' },
     ];
-    if (patamar) {
-      items.push({ label: 'Patamar', qty: 1, unit: 'un' });
+    if (hasLanding) {
+      items.push({ label: 'Área do patamar', qty: round2(areaPatamar), unit: 'm²' });
     }
     const steps = [
       `Degraus = altura ÷ espelho: ${formatBR(altura * 100, 0)} cm ÷ ${formatBR(espelhoCm, 1)} cm = ${formatBR((altura * 100) / espelhoCm, 1)} → ${formatBR(degraus, 0)} degraus (arredondado para cima).`,
       `Espelho real: ${formatBR(altura * 100, 0)} ÷ ${formatBR(degraus, 0)} = ${formatBR(espelhoReal, 1)} cm por degrau.`,
       `Projeção: (${formatBR(degraus, 0)} − 1) degraus × ${formatBR(pisoCm, 0)} cm = ${formatBR(projecao)} m.`,
-      `Concreto: comprimento inclinado ${formatBR(inclinada)} m × largura ${formatBR(largura)} m × 0,10 m = ${formatBR(vol)} m³, com perda = ${formatBR(withLoss(vol, lossPct))} m³.`,
+      `Concreto: lance inclinado + patamar = ${formatBR(vol)} m³, com perda = ${formatBR(withLoss(vol, lossPct))} m³.`,
     ];
-    const warnings = [ESTIMATIVA];
+    if (hasLanding) {
+      steps.push(`Patamar: ${formatBR(patamarComprimento)} m × ${formatBR(patamarLargura)} m = ${formatBR(areaPatamar)} m²; volume aproximado com 10 cm de espessura.`);
+    }
+    const warnings = [
+      ESTIMATIVA,
+      ...(hasLanding ? ['Patamar considerado como uma placa de 10 cm; valide espessura, apoios e geometria com projeto estrutural.'] : []),
+    ];
     if (espelhoReal < 16 || espelhoReal > 18.5) warnings.push(`Espelho real de ${formatBR(espelhoReal, 1)} cm está fora da faixa confortável (16 a 18,5 cm) — revise a altura ou o espelho.`);
     if (tipo === 'caracol') warnings.push('Escada caracol: o cálculo acima é uma aproximação reta; o projeto deve considerar o raio e a largura útil do degrau.');
     return { items, steps, warnings };
@@ -751,15 +769,27 @@ const telhado = {
   compute(values, lossPct) {
     const comp = num(values, 'comprimento', 10);
     const larg = num(values, 'largura', 8);
+    const aguas = Number(sel(values, 'aguas', '2'));
     const tipo = TELHAS[sel(values, 'tipoTelha', 'ceramica')] || TELHAS.ceramica;
     const incl = num(values, 'inclinacao', 30);
     const beiral = num(values, 'beiral', 0.5);
+    if (comp <= 0 || larg <= 0) throw new Error('Comprimento e largura da cobertura devem ser maiores que zero.');
+    if (![1, 2, 3, 4].includes(aguas)) throw new Error('Selecione de 1 a 4 águas.');
+    if (incl < 0 || beiral < 0) throw new Error('Inclinação e beiral não podem ser negativos.');
     const projecao = (comp + 2 * beiral) * (larg + 2 * beiral);
     const fator = Math.sqrt(1 + Math.pow(incl / 100, 2));
     const areaTelhado = projecao * fator;
     const qtdTelha = withLoss(areaTelhado * tipo.consumoPorM2, lossPct);
-    const cumeeiraM = comp + 2 * beiral;
-    const calhaM = comp * 2;
+    const ladoLongo = Math.max(comp, larg) + 2 * beiral;
+    const ladoCurto = Math.min(comp, larg) + 2 * beiral;
+    const cumeeiraM = aguas === 1 ? 0 : aguas === 2 ? ladoLongo : Math.max(0, ladoLongo - ladoCurto);
+    const calhaM = aguas === 1
+      ? ladoLongo
+      : aguas === 2
+        ? 2 * ladoLongo
+        : aguas === 3
+          ? 2 * ladoLongo + ladoCurto
+          : 2 * (ladoLongo + ladoCurto);
     const items = [
       { label: tipo.rotulo, qty: tipo.unidade === 'm²' ? round2(qtdTelha) : Math.ceil(qtdTelha), unit: tipo.unidade },
       { label: 'Área do telhado', qty: round2(areaTelhado), unit: 'm²' },
@@ -771,9 +801,10 @@ const telhado = {
       `Área de projeção com beiral: (${formatBR(comp)} + 2 × ${formatBR(beiral)}) × (${formatBR(larg)} + 2 × ${formatBR(beiral)}) = ${formatBR(projecao)} m².`,
       `Área do telhado: ${formatBR(projecao)} m² × √(1 + (${formatBR(incl, 0)}%)²) = ${formatBR(areaTelhado)} m².`,
       `Telhas: ${formatBR(areaTelhado)} m² × ${formatBR(tipo.consumoPorM2)} ${tipo.unidade}/m², com perda de ${clampLoss(lossPct)}% = ${formatBR(qtdTelha, tipo.unidade === 'm²' ? 2 : 0)} ${tipo.unidade}.`,
-      `Cumeeira: ${formatBR(cumeeiraM)} m. Calha: 2 lados × ${formatBR(comp)} m = ${formatBR(calhaM)} m.`,
+      `Cobertura com ${aguas} água(s): cumeeira aproximada de ${formatBR(cumeeiraM)} m e calhas de ${formatBR(calhaM)} m.`,
     ];
     const warnings = [ESTIMATIVA];
+    if (aguas >= 3) warnings.push('Estimativa de cumeeira e calhas para 3 ou 4 águas pressupõe cobertura retangular; confirme o desenho e os encontros do telhado.');
     if (incl < tipo.minInclinacao) {
       warnings.push(`Inclinação de ${formatBR(incl, 0)}% está abaixo da mínima de ${tipo.minInclinacao}% para este tipo de telha — risco de retorno de água.`);
     }

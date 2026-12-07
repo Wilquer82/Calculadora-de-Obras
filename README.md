@@ -1,6 +1,6 @@
 # Calculadora de Obra
 
-App MERN para mestre de obras e construtores calcularem materiais e montarem orçamentos — parede/muro, concreto, ferragem, colunas, fundação, vigas, laje, escada, telhado, instalações e mais — com orçamentos avulsos, por parte de obra e empreita, login por nome, e-mail e WhatsApp, e envio do orçamento no WhatsApp com cópia para o profissional.
+App MERN para mestre de obras e construtores calcularem materiais e montarem orçamentos — parede/muro, concreto, ferragem, colunas, fundação, vigas, laje, escada, telhado, instalações e mais — com orçamentos avulsos, por parte de obra e empreita, login por e-mail e senha, e envio do orçamento no WhatsApp com cópia para o profissional.
 
 > **Aviso:** os resultados são uma estimativa de quantitativo, não dimensionamento estrutural. Muro de arrimo acima de 1,5 m exige projeto estrutural de engenheiro com ART. Nenhum preço de material vem embutido: todos os preços são digitados pelo usuário.
 
@@ -9,8 +9,8 @@ App MERN para mestre de obras e construtores calcularem materiais e montarem or�
 - **24 calculadoras** em `client/src/calculations.js`: parede, concreto, reboco, contrapiso, ferragem, colunas, fundação, vigas, laje, escada, piso, chapisco, pintura, telhado, gesso, azulejo, impermeabilização, fossa/caixa d'água, elétrica, hidráulica, madeira/escoramento, terraplanagem, mão de obra e muro de arrimo.
   - Parede/muro abate portas, janelas e portões e inclui colunas de canto/intermediárias, viga de amarração, baldrame e verga/contraverga.
   - Decimais com vírgula funcionam (`0,975` = 0,975 m³, não 975). Margem de perda ajustável de 5% a 10%.
-- **Login sem senha:** cadastro e entrada com nome, e-mail e WhatsApp; sessão JWT de 30 dias. Cada usuário só vê as suas obras, orçamentos e empreitas.
-- **Modo Demonstração:** entra sem cadastro, numa conta de demonstração, limitado a **15 orçamentos** (o back-end recusa o 16º com aviso em pt-BR e o front-end mostra o contador “X de 15 orçamentos” e desabilita o botão de salvar ao atingir o limite). Usuários com conta própria não têm limite.
+- **Login:** cadastro com nome, e-mail, WhatsApp e senha (mínimo de 12 caracteres), ou entrada com Google; sessão JWT de 30 dias. Contas antigas ainda podem validar o WhatsApp cadastrado uma vez para definir a nova senha. Cada usuário só vê as suas obras, orçamentos e empreitas.
+- **Modo Demonstração:** cada sessão recebe uma conta isolada, limitada a **15 orçamentos**. Usuários com conta própria não têm limite.
 - **Obras e orçamentos:** obra com cliente e profissional; orçamento avulso, por parte/etapa de obra ou empreita (mão de obra por etapa, por m² ou valor fechado, com prazo). Modo "Mostrar ao cliente".
 - **WhatsApp:** envio do orçamento com prévia do texto, só ao cliente, só ao profissional ou aos dois (cópia para o profissional).
 
@@ -33,26 +33,45 @@ npm start
 
 # frontend (outro terminal)
 cd client
+cp .env.example .env   # ajuste VITE_API_URL; login Google é opcional
 npm install
 npm run dev
 ```
 
+Para ativar o login Google localmente, informe o mesmo ID de cliente OAuth Web em `server/.env` (`GOOGLE_CLIENT_ID`) e `client/.env` (`VITE_GOOGLE_CLIENT_ID`).
+
 ## Como está configurado o banco
 
 - **Banco:** MongoDB, acessado pelo back-end com **Mongoose** (`server/index.js`). Não há banco no front-end: o Static Site só faz chamadas HTTP para o back-end.
-- **Conexão:** o back-end lê a string de conexão da variável de ambiente **`MONGODB_URI`** (Render ou MongoDB Atlas) e seleciona explicitamente o banco **`CalculoObras`**, mesmo que a URI não tenha o nome do banco no caminho. MongoDB cria o banco quando a aplicação grava o primeiro documento. Sem `MONGODB_URI`, o servidor não conecta e nenhuma rota de login, demonstração, obra ou orçamento funciona.
+- **Conexão:** o back-end lê a string de conexão da variável de ambiente **`MONGODB_URI`** (com exatamente esse nome, em maiúsculas) e seleciona explicitamente o banco **`CalculoObras`**, mesmo que a URI não tenha o nome do banco no caminho. MongoDB cria o banco quando a aplicação grava o primeiro documento. Sem `MONGODB_URI` ou sem um `SESSION_SECRET` com pelo menos 32 caracteres, o servidor encerra a inicialização e o Render informa a configuração ausente.
 - **Dados existentes:** apontar o app para `CalculoObras` não apaga o banco anterior; ele permanece no cluster, mas não será usado por esta versão do app. Exclua-o manualmente no Atlas somente depois de confirmar que não precisa dos dados e ter um backup.
-- **Sessão:** o login é sem senha (nome, e-mail e WhatsApp) e gera um JWT de 30 dias, assinado com **`SESSION_SECRET`**. Cada usuário só vê as suas obras, orçamentos e empreitas. O modo Demonstração usa uma conta compartilhada (`demo@calculadora-de-obra.local`, `isDemo: true`), limitada a 15 orçamentos.
+- **Sessão:** o login usa senha derivada com `scrypt` e gera um JWT de 30 dias, assinado com **`SESSION_SECRET`**. Cada usuário só vê as suas obras, orçamentos e empreitas. O modo Demonstração cria uma conta isolada por sessão, limitada a 15 orçamentos.
+- **Orçamentos:** orçamento e itens são gravados numa transação MongoDB; o servidor calcula os totais de cada item a partir de quantidade × preço unitário. O banco MongoDB precisa suportar transações (por exemplo, um cluster Atlas).
 - **URLs:** o back-end lê **`CLIENT_URL`** (URL do front, usada no CORS). O front lê **`VITE_API_URL`** no momento do build (URL do back-end, **sem `/api` no final** — o código já acrescenta `/api` em cada chamada).
 
 ### O que conferir no Render
 
 | Serviço | Onde | Variáveis |
 |---|---|---|
-| Web Service (back-end) | Dashboard do Render → serviço do back-end → **Environment** | `MONGODB_URI` (string do MongoDB), `SESSION_SECRET` (segredo longo), `CLIENT_URL` (URL do front, ex.: `https://calculadora-de-obras.onrender.com`) |
-| Static Site (front) | Dashboard do Render → Static Site → **Environment** | `VITE_API_URL` (URL do back-end, ex.: `https://calculadora-de-obra-api.onrender.com`, sem `/api` no final) |
+| Web Service (back-end) | Dashboard do Render → serviço do back-end → **Environment** | `MONGODB_URI` (string do MongoDB), `SESSION_SECRET` (pelo menos 32 caracteres), `CLIENT_URL` (URL do front), `GOOGLE_CLIENT_ID` (opcional; mesmo ID OAuth Web usado no front) |
+| Static Site (front) | Dashboard do Render → Static Site → **Environment** | `VITE_API_URL` (URL primária exibida pelo Web Service, sem `/api` no final), `VITE_GOOGLE_CLIENT_ID` (opcional; mesmo ID OAuth Web do backend) |
+
+Use `MONGODB_URI`, não `mongo_uri` nem `MONGO_URI`; os nomes das variáveis diferenciam maiúsculas de minúsculas. Mantenha a URI e o segredo apenas nas variáveis do Render e no `.env` local, nunca no repositório. Se credenciais MongoDB que já foram compartilhadas ainda estiverem ativas, troque-as no Atlas e atualize a variável no Render.
 
 Depois de mudar qualquer variável no Static Site, é preciso fazer **redeploy** (Manual Deploy → Deploy latest commit), porque o `VITE_API_URL` é embutido no build. No Web Service, mudar variável reinicia o serviço sozinho.
+
+### Login com Google
+
+1. No Google Cloud Console, configure a tela de consentimento OAuth e crie um cliente OAuth do tipo **Aplicativo da Web**.
+2. Em **Origens JavaScript autorizadas**, adicione a URL pública exata do Static Site no Render e, para desenvolvimento, `http://localhost:5173`.
+3. Copie o ID do cliente (não o segredo) para `GOOGLE_CLIENT_ID` no Web Service e `VITE_GOOGLE_CLIENT_ID` no Static Site. Os dois valores devem ser idênticos. O login usa o fluxo do Google Identity Services e o servidor verifica a credencial; não é necessário guardar `GOOGLE_CLIENT_SECRET`.
+4. Faça redeploy do front e confirme que o botão “Continuar com Google” aparece na tela de login. Sem essas variáveis, o login por e-mail e senha continua disponível.
+
+O acesso Google aceita apenas e-mails verificados. Se já existir uma conta com o mesmo e-mail verificado, o login vincula essa identidade Google à conta existente; uma identidade Google diferente já vinculada resulta em conflito, sem substituir a associação.
+
+### Preparação futura para Google Play
+
+O app atual é web/PWA; configurar o login Google não publica automaticamente um aplicativo Android. Para uma publicação futura será preciso escolher um identificador Android (package name), decidir entre uma Trusted Web Activity (TWA) e um app nativo, preparar a política de privacidade e a ficha de segurança de dados, gerar os assets da loja e configurar a assinatura. O login Android poderá exigir configuração OAuth própria com o package name e as impressões digitais SHA-1 das chaves de assinatura. Esses dados ainda não foram inventados nem adicionados ao Render; devem ser definidos quando o formato do app Android e a conta Play Console estiverem prontos.
 
 ### Como diagnosticar
 
@@ -72,8 +91,8 @@ No Render, crie um **MongoDB** (ou use um cluster no MongoDB Atlas) e copie a st
 - **Environment:** `Node`
 - Variáveis de ambiente:
   - `MONGODB_URI` — string de conexão do MongoDB
-  - `SESSION_SECRET` — um segredo longo e aleatório
-  - `CLIENT_URL` — URL do frontend no Render (ex.: `https://calculadora-de-obra.onrender.com`)
+  - `SESSION_SECRET` — segredo aleatório de pelo menos 32 caracteres (no Blueprint, pode ser gerado pelo Render)
+  - `CLIENT_URL` — URL primária do Static Site no Render
   - `PORT` — o Render define sozinho; o servidor já lê `process.env.PORT`
 
 ### 3. Frontend — Static Site
@@ -81,19 +100,23 @@ No Render, crie um **MongoDB** (ou use um cluster no MongoDB Atlas) e copie a st
 - **Build Command:** `npm install && npm run build`
 - **Publish Directory:** `dist`
 - Variável de ambiente (no build):
-  - `VITE_API_URL` — URL do backend no Render (ex.: `https://calculadora-de-obra-api.onrender.com`, sem `/api` no final)
+  - `VITE_API_URL` — URL primária do Web Service no Render, sem `/api` no final
 
 Ou use o `render.yaml` na raiz (Blueprint): no Render, **New → Blueprint**, aponte para este repositório e preencha `MONGODB_URI` e `SESSION_SECRET`. Depois ajuste `CLIENT_URL` no web service e `VITE_API_URL` no static site com as URLs geradas.
 
 ### 4. Conferir
-1. Abra o frontend, cadastre-se com nome, e-mail e WhatsApp e entre.
+1. Abra o frontend e cadastre-se com nome, e-mail, WhatsApp e senha.
 2. Faça um cálculo de parede e adicione ao orçamento.
 3. Envie o orçamento no WhatsApp (cliente e profissional).
+4. No diretório `client`, execute `npm test` para verificar os casos cobertos das fórmulas.
 
 ## API (resumo)
 
-- `POST /api/auth/register` `{name, email, whatsapp}` → `{token, user}`
-- `POST /api/auth/login` `{email, whatsapp}` → `{token, user}`
+- `POST /api/auth/register` `{name, email, whatsapp, password}` → `{token, user}`
+- `POST /api/auth/login` `{email, password}` → `{token, user}`
+- `POST /api/auth/google` `{credential}` → `{token, user}` (requer `GOOGLE_CLIENT_ID`)
+- `POST /api/auth/legacy-login` `{email, whatsapp}` → acesso temporário a contas antigas ainda sem senha
+- `PUT /api/auth/password` `{password}` (Bearer) → define a senha da conta autenticada
 - `GET /api/auth/me` (Bearer)
 - `GET/POST /api/obras`, `GET/PUT/DELETE /api/obras/:id`
 - `GET/POST /api/budgets`, `GET/PUT/DELETE /api/budgets/:id`

@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CALCULATORS, CALCULATOR_GROUPS, formatBR, parseNumber, clampLoss } from './calculations.js';
 import {
-  addItem,
   createBudget,
   createObra,
   deleteBudget,
@@ -11,13 +10,17 @@ import {
   listBudgets,
   listObras,
   login,
+  loginLegacy,
+  loginWithGoogle,
   logout,
   me,
   register,
+  setPassword,
   updateBudget,
 } from './api.js';
 
 const DEMO_BUDGET_LIMIT = 15;
+const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || '';
 
 const AVISO_ESTRUTURAL =
   'Estimativa de quantitativo, não dimensionamento estrutural.';
@@ -58,6 +61,51 @@ function defaultValues(calc) {
   const out = {};
   for (const input of calc.inputs) out[input.key] = input.def ?? '';
   return out;
+}
+
+const CALCULATOR_DESCRIPTIONS = {
+  parede: 'Tijolos e blocos',
+  concreto: 'Concreto e traços',
+  reboco: 'Argamassa de revestimento',
+  chapisco: 'Base do reboco, traço 1:3',
+  contrapiso: 'Argamassa de regularização',
+  piso: 'Cerâmica e porcelanato',
+  azulejo: 'Revestimentos de parede',
+  ferragem: 'Aço por comprimento e bitola',
+  colunas: 'Concreto e aço para pilares',
+  fundacao: 'Sapata, radier e baldrame',
+  vigas: 'Concreto e aço para vigas',
+  laje: 'Concreto e aço para lajes',
+  escada: 'Degraus, patamares e concreto',
+  telhado: 'Telhas e estrutura de cobertura',
+  pintura: 'Tinta, selador e demãos',
+  gesso: 'Forro, drywall e PVC',
+  impermeabilizacao: 'Manta e proteção de áreas',
+  caixa: 'Consumo e volume de reserva',
+  eletrica: 'Pontos e materiais elétricos',
+  hidraulica: 'Tubos e conexões',
+  madeira: 'Madeira para escoramento',
+  terraplanagem: 'Volume de corte e aterro',
+  'mao-de-obra': 'Estimativa de mão de obra',
+  arrimo: 'Materiais para muro de arrimo',
+  fossa: 'Volume e dimensões da fossa',
+};
+
+const GROUP_DESCRIPTIONS = {
+  'Estrutura e fundação': 'Fundação, colunas, vigas, laje, concreto e aço',
+  'Alvenaria e revestimento': 'Parede, reboco, piso e acabamento',
+  'Cobertura e circulação': 'Telhado, escada, pintura e impermeabilização',
+  'Instalações e serviços': 'Água, elétrica, madeira, terra e mão de obra',
+};
+
+function AppIcon({ name }) {
+  const paths = {
+    calculator: <><rect x="5" y="3" width="14" height="18" rx="2" /><path d="M8 7h8M8 11h2m4 0h2m-8 4h2m4 0h2m-8 3h2m4 0h2" /></>,
+    building: <><path d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-5h6v5M8 9h1m6 0h1m-8 3h1m6 0h1" /></>,
+    clipboard: <><rect x="5" y="4" width="14" height="17" rx="2" /><path d="M9 4.5h6V7H9zM8 11h8m-8 4h8m-8 4h5" /></>,
+    grid: <><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></>,
+  };
+  return <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name] || paths.grid}</svg>;
 }
 
 function buildBudgetText({ budget, items, showPrices, laborTotal }) {
@@ -101,12 +149,17 @@ export default function App() {
   const [user, setUser] = useState(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'cadastro'
-  const [authForm, setAuthForm] = useState({ name: '', email: '', whatsapp: '' });
+  const [authForm, setAuthForm] = useState({ name: '', email: '', whatsapp: '', password: '' });
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
+  const [legacyLogin, setLegacyLogin] = useState(false);
+  const [passwordForm, setPasswordForm] = useState({ password: '', confirm: '' });
+  const [passwordMessage, setPasswordMessage] = useState('');
+  const [passwordSaving, setPasswordSaving] = useState(false);
+  const googleButtonRef = useRef(null);
 
   const [tab, setTab] = useState('calculadoras'); // calculadoras | obras | orcamentos
-  const [expandedGroups, setExpandedGroups] = useState({ 'Estrutura e fundação': true });
+  const [expandedGroups, setExpandedGroups] = useState(() => ({ [CALCULATORS[0].group]: true }));
   const [selectedCalcId, setSelectedCalcId] = useState(CALCULATORS[0].id);
   const [values, setValues] = useState(() => defaultValues(CALCULATORS[0]));
   const [lossPct, setLossPct] = useState(10);
@@ -126,6 +179,26 @@ export default function App() {
   const [showClientMode, setShowClientMode] = useState(false);
   const [waTarget, setWaTarget] = useState('cliente'); // cliente | profissional | ambos
   const [waSentNote, setWaSentNote] = useState('');
+
+  async function handleSetPassword(e) {
+    e.preventDefault();
+    setPasswordMessage('');
+    if (passwordForm.password !== passwordForm.confirm) {
+      setPasswordMessage('As senhas não conferem.');
+      return;
+    }
+    setPasswordSaving(true);
+    try {
+      const data = await setPassword(passwordForm.password);
+      setUser((current) => ({ ...current, ...data.user }));
+      setPasswordForm({ password: '', confirm: '' });
+      setPasswordMessage('Senha definida. Nas próximas entradas, use seu e-mail e senha.');
+    } catch (err) {
+      setPasswordMessage(err.message || 'Não foi possível definir a senha.');
+    } finally {
+      setPasswordSaving(false);
+    }
+  }
 
   const selectedCalc = useMemo(
     () => CALCULATORS.find((c) => c.id === selectedCalcId) || CALCULATORS[0],
@@ -152,6 +225,61 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const button = googleButtonRef.current;
+    if (checkingAuth || user || authMode !== 'login' || legacyLogin || !GOOGLE_CLIENT_ID || !button) return;
+
+    let active = true;
+    const renderGoogleButton = () => {
+      if (!active || !window.google?.accounts?.id) return;
+      button.replaceChildren();
+      window.google.accounts.id.initialize({
+        client_id: GOOGLE_CLIENT_ID,
+        callback: ({ credential }) => {
+          if (credential) handleGoogleCredential(credential);
+          else setAuthError('O Google não devolveu uma credencial válida. Tente novamente.');
+        },
+      });
+      window.google.accounts.id.renderButton(button, {
+        theme: 'outline',
+        size: 'large',
+        text: 'continue_with',
+        shape: 'rectangular',
+        width: Math.min(button.clientWidth || 320, 400),
+      });
+    };
+    const handleScriptError = () => {
+      if (active) setAuthError('Não foi possível carregar o login Google. Entre com e-mail e senha.');
+    };
+
+    if (window.google?.accounts?.id) {
+      renderGoogleButton();
+      return () => {
+        active = false;
+        button.replaceChildren();
+      };
+    }
+
+    let script = document.querySelector('script[data-google-identity]');
+    if (!script) {
+      script = document.createElement('script');
+      script.src = 'https://accounts.google.com/gsi/client';
+      script.async = true;
+      script.defer = true;
+      script.dataset.googleIdentity = 'true';
+      document.head.appendChild(script);
+    }
+    script.addEventListener('load', renderGoogleButton);
+    script.addEventListener('error', handleScriptError);
+
+    return () => {
+      active = false;
+      script.removeEventListener('load', renderGoogleButton);
+      script.removeEventListener('error', handleScriptError);
+      button.replaceChildren();
+    };
+  }, [checkingAuth, user, authMode, legacyLogin]);
+
+  useEffect(() => {
     if (!user) return;
     listObras().then(setObras).catch(() => setObras([]));
     refreshBudgets();
@@ -174,11 +302,12 @@ export default function App() {
   const demoLimitReached = isDemo && demoUsed >= DEMO_BUDGET_LIMIT;
 
   function toggleGroup(group) {
-    setExpandedGroups((prev) => ({ ...prev, [group]: !prev[group] }));
+    setExpandedGroups((prev) => (prev[group] ? {} : { [group]: true }));
   }
 
   function selectCalculator(calc) {
     setSelectedCalcId(calc.id);
+    setExpandedGroups({ [calc.group]: true });
     setValues(defaultValues(calc));
     setResult(null);
     setCalcError('');
@@ -186,8 +315,26 @@ export default function App() {
 
   function handleCalculate() {
     try {
+      for (const input of selectedCalc.inputs) {
+        if (input.showWhen && values[input.showWhen.key] === input.showWhen.not) continue;
+        const value = values[input.key];
+        if (input.type === 'number') {
+          if (value === '' || value === null || value === undefined) {
+            throw new Error(`Informe ${input.label.toLowerCase()}.`);
+          }
+          const number = parseNumber(value, Number.NaN);
+          if (!Number.isFinite(number) || number < 0) {
+            throw new Error(`${input.label} deve ser um número finito e não negativo.`);
+          }
+        } else if (input.options && !input.options.some((option) => String(option.value) === String(value))) {
+          throw new Error(`Seleção inválida para ${input.label.toLowerCase()}.`);
+        }
+      }
       const out = selectedCalc.compute(values, clampLoss(lossPct));
       if (!out || !Array.isArray(out.items)) throw new Error('A calculadora não retornou itens.');
+      if (out.items.some((item) => !Number.isFinite(Number(item.qty)) || Number(item.qty) < 0)) {
+        throw new Error('O cálculo gerou uma quantidade inválida. Revise as medidas informadas.');
+      }
       setResult(out);
       setCalcError('');
     } catch (err) {
@@ -198,20 +345,38 @@ export default function App() {
 
   function handleAddToBudget() {
     if (!result) return;
-    const items = result.items.map((item) => ({
+    const laborResult = Number.isFinite(Number(result.laborTotal));
+    const items = result.items
+      .filter((item) => !(laborResult && /^mão de obra/i.test(item.label)))
+      .map((item) => ({
       label: item.label,
       qty: item.qty,
       unit: item.unit,
       unitPrice: '',
       category: selectedCalc.name,
-    }));
+      }));
     setDraft((prev) => ({
       ...prev,
+      kind: laborResult ? 'empreita' : prev.kind,
       title: prev.title || selectedCalc.name,
       etapa: prev.etapa || selectedCalc.name,
+      laborType: laborResult ? 'fechado' : prev.laborType,
+        laborValue: laborResult
+          ? String(
+              (prev.kind === 'empreita'
+                ? prev.laborType === 'por_m2'
+                  ? parseNumber(prev.laborValue, 0) * parseNumber(prev.areaM2, 0)
+                  : parseNumber(prev.laborValue, 0)
+                : 0) + Number(result.laborTotal),
+            )
+          : prev.laborValue,
       items: [...prev.items, ...items],
     }));
-    setDraftMsg(`${items.length} item(ns) de "${selectedCalc.name}" adicionados ao orçamento em elaboração. Vá na aba Orçamentos para revisar os preços (digite-os) e salvar.`);
+    setDraftMsg(
+      laborResult
+        ? `Mão de obra (${brl(result.laborTotal)}) transferida como valor de empreita. Os quantitativos permanecem separados. Vá em Orçamentos para revisar e salvar.`
+        : `${items.length} item(ns) de "${selectedCalc.name}" adicionados ao orçamento em elaboração. Vá na aba Orçamentos para revisar os preços (digite-os) e salvar.`,
+    );
   }
 
   async function handleAuth(e) {
@@ -225,12 +390,28 @@ export default function App() {
         if (!data || !data.user) throw new Error('A API não devolveu os dados da conta. Confira a variável VITE_API_URL no Static Site do Render.');
         setUser(data.user);
       } else {
-        const data = await login({ email: authForm.email, whatsapp: authForm.whatsapp });
+        const data = legacyLogin
+          ? await loginLegacy({ email: authForm.email, whatsapp: authForm.whatsapp })
+          : await login({ email: authForm.email, password: authForm.password });
         if (!data || !data.user) throw new Error('A API não devolveu os dados de acesso. Confira a variável VITE_API_URL no Static Site do Render.');
         setUser(data.user);
       }
     } catch (err) {
-      setAuthError(err.message || 'Não foi possível entrar. Confira e-mail e WhatsApp.');
+      setAuthError(err.message || 'Não foi possível entrar. Confira suas credenciais.');
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function handleGoogleCredential(credential) {
+    setAuthError('');
+    setAuthLoading(true);
+    try {
+      const data = await loginWithGoogle(credential);
+      if (!data || !data.user) throw new Error('A API não devolveu os dados de acesso Google. Confira as variáveis de ambiente no Render.');
+      setUser(data.user);
+    } catch (err) {
+      setAuthError(err.message || 'Não foi possível entrar com Google.');
     } finally {
       setAuthLoading(false);
     }
@@ -281,13 +462,15 @@ export default function App() {
   async function handleSaveDraft() {
     setDraftMsg('');
     if (demoLimitReached) {
-      setDraftMsg(`Limite do modo Demonstração atingido: você já criou ${DEMO_BUDGET_LIMIT} orçamentos. Crie uma conta ou entre com e-mail e WhatsApp para criar orçamentos ilimitados.`);
+      setDraftMsg(`Limite do modo Demonstração atingido: você já criou ${DEMO_BUDGET_LIMIT} orçamentos. Crie uma conta ou entre com e-mail e senha para criar orçamentos ilimitados.`);
       return;
     }
-    if (draft.items.length === 0) {
-      setDraftMsg('Adicione itens de uma calculadora antes de salvar o orçamento.');
+    if (draft.items.length === 0 && draftLaborTotal <= 0) {
+      setDraftMsg('Adicione itens ou informe um valor de mão de obra antes de salvar o orçamento.');
       return;
     }
+    const idempotencyKey = draft.idempotencyKey || crypto.randomUUID();
+    if (!draft.idempotencyKey) setDraft((prev) => ({ ...prev, idempotencyKey }));
     try {
       const payload = {
         kind: draft.kind,
@@ -305,16 +488,17 @@ export default function App() {
         deliveryDate: draft.deliveryDate || undefined,
         notes: draft.notes || undefined,
       };
-      const budget = await createBudget(payload);
-      for (const item of draft.items) {
-        await addItem(budget._id, {
-          category: item.category,
-          label: item.label,
-          qty: Number(item.qty) || 0,
-          unit: item.unit,
-          unitPrice: item.unitPrice === '' ? 0 : parseNumber(item.unitPrice, 0),
-        });
-      }
+      const items = draft.items.map((item) => ({
+        category: item.category,
+        label: item.label,
+        qty: Number(item.qty),
+        unit: item.unit,
+        unitPrice: item.unitPrice === '' ? 0 : parseNumber(item.unitPrice, 0),
+      }));
+      const budget = await createBudget(
+        { ...payload, idempotencyKey },
+        items,
+      );
       setDraft(EMPTY_DRAFT);
       setBudgets((prev) => [budget, ...prev]);
       await refreshBudgets();
@@ -425,7 +609,7 @@ export default function App() {
         </header>
         <main className="card">
           <h2>{authMode === 'cadastro' ? 'Criar conta' : 'Entrar'}</h2>
-          <p className="muted">Sem senha: o acesso é por e-mail + WhatsApp.</p>
+          <p className="muted">{authMode === 'cadastro' ? 'Acesse sua conta com e-mail e senha.' : 'Entre com o e-mail e a senha da sua conta.'}</p>
           <form onSubmit={handleAuth}>
             {authMode === 'cadastro' && (
               <div className="field">
@@ -451,22 +635,72 @@ export default function App() {
                 autoComplete="email"
               />
             </div>
-            <div className="field">
-              <label htmlFor="auth-whatsapp">WhatsApp</label>
-              <input
-                id="auth-whatsapp"
-                required
-                value={authForm.whatsapp}
-                onChange={(e) => setAuthForm({ ...authForm, whatsapp: e.target.value })}
-                placeholder="(19) 99999-9999"
-                autoComplete="tel"
-              />
-            </div>
+            {authMode === 'cadastro' && (
+              <div className="field">
+                <label htmlFor="auth-whatsapp">WhatsApp</label>
+                <input
+                  id="auth-whatsapp"
+                  required
+                  value={authForm.whatsapp}
+                  onChange={(e) => setAuthForm({ ...authForm, whatsapp: e.target.value })}
+                  placeholder="(19) 99999-9999"
+                  autoComplete="tel"
+                />
+              </div>
+            )}
+            {authMode === 'cadastro' || !legacyLogin ? (
+              <div className="field">
+                <label htmlFor="auth-password">Senha</label>
+                <input
+                  id="auth-password"
+                  type="password"
+                  required
+                  minLength={12}
+                  maxLength={128}
+                  value={authForm.password}
+                  onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
+                  autoComplete={authMode === 'cadastro' ? 'new-password' : 'current-password'}
+                />
+                {authMode === 'cadastro' && <span className="muted small">Use pelo menos 12 caracteres.</span>}
+              </div>
+            ) : (
+              <div className="field">
+                <label htmlFor="auth-legacy-whatsapp">WhatsApp cadastrado</label>
+                <input
+                  id="auth-legacy-whatsapp"
+                  required
+                  value={authForm.whatsapp}
+                  onChange={(e) => setAuthForm({ ...authForm, whatsapp: e.target.value })}
+                  placeholder="(19) 99999-9999"
+                  autoComplete="tel"
+                />
+              </div>
+            )}
             {authError && <p className="error">{authError}</p>}
             <button className="btn btn-block" type="submit" disabled={authLoading}>
               {authLoading ? 'Aguarde…' : authMode === 'cadastro' ? 'Criar conta' : 'Entrar'}
             </button>
           </form>
+          {authMode === 'login' && !legacyLogin && GOOGLE_CLIENT_ID && (
+            <div className="google-login">
+              <p className="muted small">ou continue com</p>
+              <div ref={googleButtonRef} className="google-login-button" />
+            </div>
+          )}
+          {authMode === 'login' && (
+            <p className="small">
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={() => {
+                  setLegacyLogin((current) => !current);
+                  setAuthError('');
+                }}
+              >
+                {legacyLogin ? 'Voltar ao acesso por senha' : 'Minha conta antiga ainda não tem senha'}
+              </button>
+            </p>
+          )}
           <p>
             {authMode === 'cadastro' ? 'Já tem conta? ' : 'Ainda não tem conta? '}
             <button
@@ -494,31 +728,98 @@ export default function App() {
       <header className="app-header">
         <div>
           <h1>Calculadora de Obra</h1>
-          <p>Olá, {user.name}{isDemo ? ' (Modo Demonstração — até 15 orçamentos)' : ''} — quantitativos, obras e orçamentos.</p>
         </div>
         <div className="row">
-          <span className="user-line">{user.email}</span>
+          <span className="user-line">Conta de <strong>{user.name}</strong>{isDemo ? ' · Demonstração' : ''}</span>
           <button type="button" className="btn ghost" onClick={handleLogout}>Sair</button>
         </div>
       </header>
 
+      {(user.needsPassword || passwordMessage.startsWith('Senha definida.')) && (
+        <section className="card password-setup" aria-labelledby="password-setup-title">
+          <h2 id="password-setup-title">{user.needsPassword ? 'Proteja sua conta' : 'Senha definida'}</h2>
+          {user.needsPassword ? (
+            <>
+            <p className="muted">Esta conta foi criada antes do acesso por senha. Defina uma senha para continuar entrando com segurança.</p>
+            <form onSubmit={handleSetPassword}>
+            <div className="field">
+              <label htmlFor="new-password">Nova senha</label>
+              <input
+                id="new-password"
+                type="password"
+                required
+                minLength={12}
+                maxLength={128}
+                autoComplete="new-password"
+                value={passwordForm.password}
+                onChange={(e) => setPasswordForm({ ...passwordForm, password: e.target.value })}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="confirm-password">Confirme a senha</label>
+              <input
+                id="confirm-password"
+                type="password"
+                required
+                minLength={12}
+                maxLength={128}
+                autoComplete="new-password"
+                value={passwordForm.confirm}
+                onChange={(e) => setPasswordForm({ ...passwordForm, confirm: e.target.value })}
+              />
+            </div>
+            {passwordMessage && <p className={user.needsPassword ? 'error' : 'success'} role="status">{passwordMessage}</p>}
+            <button type="submit" className="btn" disabled={passwordSaving}>
+              {passwordSaving ? 'Salvando…' : 'Definir senha'}
+            </button>
+            </form>
+            </>
+          ) : (
+            <p className="success" role="status">{passwordMessage}</p>
+          )}
+        </section>
+      )}
+
       <nav className="tabs" aria-label="Abas principais">
-        <button type="button" className={tab === 'calculadoras' ? 'active' : ''} onClick={() => setTab('calculadoras')}>Calculadoras</button>
-        <button type="button" className={tab === 'obras' ? 'active' : ''} onClick={() => setTab('obras')}>Obras</button>
-        <button type="button" className={tab === 'orcamentos' ? 'active' : ''} onClick={() => setTab('orcamentos')}>Orçamentos</button>
+        <button type="button" className={tab === 'calculadoras' ? 'active' : ''} onClick={() => setTab('calculadoras')} aria-current={tab === 'calculadoras' ? 'page' : undefined}>
+          <AppIcon name="calculator" /><span>Calcular</span>
+        </button>
+        <button type="button" className={tab === 'obras' ? 'active' : ''} onClick={() => setTab('obras')} aria-current={tab === 'obras' ? 'page' : undefined}>
+          <AppIcon name="building" /><span>Obras{obras.length ? ` (${obras.length})` : ''}</span>
+        </button>
+        <button type="button" className={tab === 'orcamentos' ? 'active' : ''} onClick={() => setTab('orcamentos')} aria-current={tab === 'orcamentos' ? 'page' : undefined}>
+          <AppIcon name="clipboard" /><span>Orçamentos{budgets.length ? ` (${budgets.length})` : ''}</span>
+        </button>
       </nav>
 
       {tab === 'calculadoras' && (
+        <>
+        <section className="selected-calc-card" aria-live="polite">
+          <AppIcon name="grid" />
+          <div>
+            <p className="eyebrow">Calculadora em uso — resumo sempre visível</p>
+            <h2>{selectedCalc.name}</h2>
+            <p>{CALCULATOR_DESCRIPTIONS[selectedCalc.id] || selectedCalc.group} · resultado logo abaixo das opções</p>
+          </div>
+        </section>
+        <p className="intro-copy">Escolha o cálculo, meça, confira o material e monte o orçamento na hora.</p>
         <div className="layout">
           <aside aria-label="Menu de calculadoras">
             {CALCULATOR_GROUPS.map((group) => {
               const list = CALCULATORS.filter((c) => c.group === group);
               const open = !!expandedGroups[group];
+              const hasSelected = list.some((calc) => calc.id === selectedCalcId);
               return (
-                <section className="group" key={group}>
+                <section className={`group${hasSelected ? ' has-selected' : ''}`} key={group}>
                   <button type="button" className="group-toggle" onClick={() => toggleGroup(group)} aria-expanded={open}>
-                    <span>{group}</span>
-                    <span className="count">{list.length} · {open ? '▾' : '▸'}</span>
+                    <span className="group-heading">
+                      <strong>{group}</strong>
+                      <span className="group-description">{GROUP_DESCRIPTIONS[group] || `${list.length} calculadoras`}</span>
+                    </span>
+                    <span className="group-trailing">
+                      {hasSelected && <span className="count active-count">Em uso</span>}
+                      <span className="count" aria-hidden="true">{open ? '⌃' : '⌄'}</span>
+                    </span>
                   </button>
                   {open && (
                     <div className="group-items">
@@ -528,8 +829,11 @@ export default function App() {
                           type="button"
                           className={`calc-btn${calc.id === selectedCalcId ? ' active' : ''}`}
                           onClick={() => selectCalculator(calc)}
+                          aria-pressed={calc.id === selectedCalcId}
                         >
-                          {calc.name}
+                          <AppIcon name="grid" />
+                          <strong>{calc.name}</strong>
+                          <span>{CALCULATOR_DESCRIPTIONS[calc.id] || calc.group}</span>
                         </button>
                       ))}
                     </div>
@@ -542,10 +846,14 @@ export default function App() {
 
           <main>
             <section className="card">
-              <h2>{selectedCalc.name}</h2>
-              <p className="muted">{selectedCalc.group}</p>
+              <div className="calculator-form-heading">
+                <div>
+                  <p className="eyebrow">Medidas e opções</p>
+                  <h2>{selectedCalc.name}</h2>
+                </div>
+              </div>
               <div className="grid2">
-                {selectedCalc.inputs.map((input) => (
+                {selectedCalc.inputs.filter((input) => !input.showWhen || values[input.showWhen.key] !== input.showWhen.not).map((input) => (
                   <div className="field" key={input.key}>
                     <label htmlFor={`calc-${input.key}`}>{input.label}</label>
                     {input.type === 'select' ? (
@@ -601,20 +909,14 @@ export default function App() {
             {result && (
               <section className="card" aria-label="Resultado">
                 <h2>Resultado — {selectedCalc.name}</h2>
-                <table className="result-table">
-                  <thead>
-                    <tr><th>Item</th><th className="qty">Quantidade</th><th>Unidade</th></tr>
-                  </thead>
-                  <tbody>
-                    {result.items.map((item, i) => (
-                      <tr key={i}>
-                        <td>{item.label}</td>
-                        <td className="qty">{formatBR(Number(item.qty) || 0)}</td>
-                        <td>{item.unit}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <div className="result-list">
+                  {result.items.map((item, i) => (
+                    <div className={`result-row${i === 0 ? ' featured' : ''}`} key={`${item.label}-${i}`}>
+                      <span>{item.label}</span>
+                      <strong>{formatBR(Number(item.qty) || 0)} <small>{item.unit}</small></strong>
+                    </div>
+                  ))}
+                </div>
                 <h3>Passo a passo</h3>
                 <ol className="steps">
                   {result.steps.map((step, i) => (<li key={i}>{step}</li>))}
@@ -632,6 +934,7 @@ export default function App() {
             )}
           </main>
         </div>
+        </>
       )}
 
       {tab === 'obras' && (
@@ -702,7 +1005,7 @@ export default function App() {
               <p className={demoLimitReached ? 'warning' : 'muted'}>
                 Modo Demonstração: {demoUsed} de {DEMO_BUDGET_LIMIT} orçamentos.
                 {demoLimitReached
-                  ? ' Limite atingido — crie uma conta ou entre com e-mail e WhatsApp para criar orçamentos ilimitados.'
+                  ? ' Limite atingido — crie uma conta ou entre com e-mail e senha para criar orçamentos ilimitados.'
                   : ` Restam ${DEMO_BUDGET_LIMIT - demoUsed}.`}
               </p>
             )}
@@ -791,6 +1094,7 @@ export default function App() {
             <h3>Itens ({draft.items.length})</h3>
             {draft.items.length === 0 && <p className="muted">Nenhum item ainda. Calcule algo na aba Calculadoras e toque em “Adicionar ao orçamento”.</p>}
             {draft.items.length > 0 && (
+              <div className="table-scroll" role="region" aria-label="Itens do orçamento em elaboração" tabIndex={0}>
               <table className="result-table">
                 <thead><tr><th>Item</th><th className="qty">Qtd.</th><th>Preço unit. (R$) — digite</th><th></th></tr></thead>
                 <tbody>
@@ -819,6 +1123,7 @@ export default function App() {
                   ))}
                 </tbody>
               </table>
+              </div>
             )}
             {draft.items.length > 0 && (
               <p><strong>Total dos itens: {brl(draftItemsTotal)}</strong>{draft.kind === 'empreita' ? ` + mão de obra ${brl(draftLaborTotal)} = ${brl(draftItemsTotal + draftLaborTotal)}` : ''}</p>
@@ -872,6 +1177,7 @@ export default function App() {
                   : 'Modo interno: preços e total visíveis. Ative “Mostrar ao cliente” para esconder os valores antes de enviar.'}
                 {' '}Status: <strong>{budgetDetail.budget.status}</strong>
               </p>
+              <div className="table-scroll" role="region" aria-label="Itens do orçamento" tabIndex={0}>
               <table className="result-table">
                 <thead><tr><th>Item</th><th className="qty">Qtd.</th>{!showClientMode && <><th className="qty">Preço unit.</th><th className="qty">Subtotal</th></>}</tr></thead>
                 <tbody>
@@ -889,6 +1195,7 @@ export default function App() {
                   ))}
                 </tbody>
               </table>
+              </div>
               {!showClientMode && (
                 <p>
                   Itens: {brl(budgetDetail.itemsTotal || 0)}

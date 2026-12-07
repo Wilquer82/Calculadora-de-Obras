@@ -1,6 +1,6 @@
 // Cliente HTTP da API do backend (server/index.js).
 // Em dev, o Vite faz proxy de /api para http://localhost:5000.
-// O token JWT fica em localStorage; não há senha: login é e-mail + WhatsApp.
+// O token JWT fica em localStorage; o login aceita senha ou credencial Google.
 
 const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 const TOKEN_KEY = 'calculadora-obra-token';
@@ -88,11 +88,11 @@ function requireToken(data, acao) {
   }
 }
 
-// --- Auth (sem senha) -------------------------------------------------------
-export async function register({ name, email, whatsapp }) {
+// --- Auth -------------------------------------------------------------------
+export async function register({ name, email, whatsapp, password }) {
   const data = await request('/auth/register', {
     method: 'POST',
-    body: { name, email, whatsapp },
+    body: { name, email, whatsapp, password },
     auth: false,
   });
   requireToken(data, 'criar conta');
@@ -100,10 +100,10 @@ export async function register({ name, email, whatsapp }) {
   return data; // { token, user }
 }
 
-export async function login({ email, whatsapp }) {
+export async function login({ email, password }) {
   const data = await request('/auth/login', {
     method: 'POST',
-    body: { email, whatsapp },
+    body: { email, password },
     auth: false,
   });
   requireToken(data, 'entrar');
@@ -111,12 +111,37 @@ export async function login({ email, whatsapp }) {
   return data; // { token, user }
 }
 
+export async function loginWithGoogle(credential) {
+  const data = await request('/auth/google', {
+    method: 'POST',
+    body: { credential },
+    auth: false,
+  });
+  requireToken(data, 'entrar com Google');
+  setToken(data.token);
+  return data;
+}
+
+export async function loginLegacy({ email, whatsapp }) {
+  const data = await request('/auth/legacy-login', {
+    method: 'POST',
+    body: { email, whatsapp },
+    auth: false,
+  });
+  requireToken(data, 'acessar conta antiga');
+  setToken(data.token);
+  return data;
+}
+
+export async function setPassword(password) {
+  return request('/auth/password', { method: 'PUT', body: { password } });
+}
+
 export async function me() {
   return request('/auth/me');
 }
 
-// Modo Demonstração: entra sem cadastro, numa conta de demonstração
-// limitada a 15 orçamentos (o back-end impõe o limite).
+// Modo Demonstração: entra numa conta isolada, limitada a 15 orçamentos.
 export async function demo() {
   const data = await request('/auth/demo', { method: 'POST', body: {}, auth: false });
   requireToken(data, 'modo Demonstração');
@@ -167,8 +192,8 @@ export async function listBudgetsOnly(obraId) {
   return data.budgets || [];
 }
 
-export async function createBudget(budget) {
-  const data = await request('/budgets', { method: 'POST', body: budget });
+export async function createBudget(budget, items) {
+  const data = await request('/budgets', { method: 'POST', body: { ...budget, items } });
   return data.budget;
 }
 
@@ -184,14 +209,6 @@ export async function updateBudget(id, budget) {
 
 export async function deleteBudget(id) {
   return request(`/budgets/${id}`, { method: 'DELETE' });
-}
-
-export async function addItem(budgetId, item) {
-  const data = await request(`/budgets/${budgetId}/items`, {
-    method: 'POST',
-    body: item,
-  });
-  return data.item;
 }
 
 export async function deleteItem(budgetId, itemId) {
