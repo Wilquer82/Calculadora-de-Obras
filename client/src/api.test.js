@@ -62,7 +62,8 @@ test('cadastro da obra envia o endereço do cliente para a API', async () => {
     clientAddress: 'Rua B, 20',
   };
   let requestBody;
-  globalThis.fetch = async (_url, options) => {
+  globalThis.fetch = async (url, options) => {
+    if (url === '/api/auth/csrf') return jsonResponse(200, { csrfToken: 'csrf-test' });
     requestBody = JSON.parse(options.body);
     return jsonResponse(201, { obra: { _id: 'obra-1', ...obraData } });
   };
@@ -77,6 +78,7 @@ test('gestão administrativa envia os métodos e dados esperados para cada açã
   const calls = [];
   const userId = '507f1f77bcf86cd799439011';
   globalThis.fetch = async (url, options) => {
+    if (url === '/api/auth/csrf') return jsonResponse(200, { csrfToken: 'csrf-test' });
     calls.push({
       url,
       method: options.method,
@@ -138,30 +140,28 @@ test('gestão administrativa envia os métodos e dados esperados para cada açã
   ]);
 });
 
-test('troca de senha salva o token atualizado retornado pelo servidor', async () => {
-  const storage = new Map([['calculadora-obra-token', 'old-token']]);
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true,
-    value: {
-      getItem: (key) => storage.get(key) || null,
-      setItem: (key, value) => storage.set(key, value),
-      removeItem: (key) => storage.delete(key),
-    },
-  });
-  let authorization;
-  globalThis.fetch = async (_url, options) => {
-    authorization = options.headers.Authorization;
+test('troca de senha usa cookie e token CSRF sem expor JWT ao cliente', async () => {
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url, options });
+    if (url === '/api/auth/csrf') return jsonResponse(200, { csrfToken: 'csrf-test' });
     return jsonResponse(200, {
-      token: 'updated-token',
       user: { _id: 'user-1', email: 'user@example.com' },
     });
   };
 
+  await login({ email: 'user@example.com', password: 'a-secure-password' });
+  calls.length = 0;
   const result = await setPassword('a-secure-password');
 
-  assert.equal(authorization, 'Bearer old-token');
-  assert.equal(result.token, 'updated-token');
-  assert.equal(storage.get('calculadora-obra-token'), 'updated-token');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url, '/api/auth/csrf');
+  assert.equal(calls[0].options.credentials, 'include');
+  assert.equal(calls[1].url, '/api/auth/password');
+  assert.equal(calls[1].options.credentials, 'include');
+  assert.equal(calls[1].options.headers.Authorization, undefined);
+  assert.equal(calls[1].options.headers['X-CSRF-Token'], 'csrf-test');
+  assert.equal(Object.hasOwn(result, 'token'), false);
 });
 
 test('erro 500 preserva a mensagem da API', async () => {

@@ -1,43 +1,29 @@
 // Cliente HTTP da API do backend (server/index.js).
 // Em dev, o Vite faz proxy de /api para http://localhost:5000.
-// O token JWT fica em localStorage; o login aceita senha ou credencial Google.
 
 const API_BASE = (import.meta.env?.VITE_API_URL || '').replace(/\/$/, '');
-const TOKEN_KEY = 'calculadora-obra-token';
+const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+let csrfToken = null;
 
-export function getToken() {
-  try {
-    return localStorage.getItem(TOKEN_KEY);
-  } catch {
-    return null;
-  }
+try {
+  localStorage.removeItem('calculadora-obra-token');
+} catch {
+  // Storage may be unavailable in restricted browser contexts.
 }
 
-export function setToken(token) {
-  try {
-    if (token) localStorage.setItem(TOKEN_KEY, token);
-    else localStorage.removeItem(TOKEN_KEY);
-  } catch {
-    // localStorage indisponível (ex.: navegação privada restrita).
-  }
-}
-
-export function clearToken() {
-  setToken(null);
-}
-
-async function request(path, { method = 'GET', body, auth = true } = {}) {
+async function request(path, { method = 'GET', body, auth = true, csrf = true } = {}) {
+  const normalizedMethod = method.toUpperCase();
   const headers = { 'Content-Type': 'application/json' };
-  if (auth) {
-    const token = getToken();
-    if (token) headers.Authorization = `Bearer ${token}`;
+  if (auth && csrf && UNSAFE_METHODS.has(normalizedMethod)) {
+    headers['X-CSRF-Token'] = await getCsrfToken();
   }
   let res;
   try {
     res = await fetch(`${API_BASE}/api${path}`, {
-      method,
+      method: normalizedMethod,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      credentials: 'include',
     });
   } catch {
     throw new Error(
@@ -73,6 +59,7 @@ async function request(path, { method = 'GET', body, auth = true } = {}) {
     throw err;
   }
   if (!res.ok) {
+    if (res.status === 401 || res.status === 403) csrfToken = null;
     const isMissingRoute = res.status === 404 && data?.error === 'Rota não encontrada.';
     const message = isMissingRoute
       ? `A rota ${method} /api${path} não existe no back-end (404). Confira se o serviço Web do Render está atualizado, usa a pasta server e se VITE_API_URL aponta para esse serviço.`
@@ -90,12 +77,20 @@ async function request(path, { method = 'GET', body, auth = true } = {}) {
   return data;
 }
 
-function requireToken(data, acao) {
-  if (!data || !data.token) {
+function requireUser(data, acao) {
+  if (!data || !data.user) {
     throw new Error(
-      `A API não devolveu o token de acesso (${acao}). Provavelmente a VITE_API_URL não está configurada no Render ou o back-end não está no ar — confira a variável VITE_API_URL no Static Site.`,
+      `A API não devolveu os dados da conta (${acao}). Provavelmente a VITE_API_URL não está configurada no Render ou o back-end não está no ar — confira a variável VITE_API_URL no Static Site.`,
     );
   }
+}
+
+async function getCsrfToken() {
+  if (csrfToken) return csrfToken;
+  const data = await request('/auth/csrf', { auth: true, csrf: false });
+  if (!data?.csrfToken) throw new Error('A API não devolveu o token de verificação da sessão.');
+  csrfToken = data.csrfToken;
+  return csrfToken;
 }
 
 // --- Auth -------------------------------------------------------------------
@@ -105,9 +100,9 @@ export async function register({ name, email, whatsapp, password }) {
     body: { name, email, whatsapp, password },
     auth: false,
   });
-  requireToken(data, 'criar conta');
-  setToken(data.token);
-  return data; // { token, user }
+  requireUser(data, 'criar conta');
+  csrfToken = null;
+  return data;
 }
 
 export async function login({ email, password }) {
@@ -116,9 +111,9 @@ export async function login({ email, password }) {
     body: { email, password },
     auth: false,
   });
-  requireToken(data, 'entrar');
-  setToken(data.token);
-  return data; // { token, user }
+  requireUser(data, 'entrar');
+  csrfToken = null;
+  return data;
 }
 
 export async function loginWithGoogle(credential) {
@@ -127,16 +122,32 @@ export async function loginWithGoogle(credential) {
     body: { credential },
     auth: false,
   });
-  requireToken(data, 'entrar com Google');
-  setToken(data.token);
+  requireUser(data, 'entrar com Google');
+  csrfToken = null;
   return data;
 }
 
 export async function setPassword(password) {
   const data = await request('/auth/password', { method: 'PUT', body: { password } });
-  requireToken(data, 'alterar senha');
-  setToken(data.token);
+  requireUser(data, 'alterar senha');
+  csrfToken = null;
   return data;
+}
+
+export async function requestPasswordReset(email) {
+  return request('/auth/password-reset', {
+    method: 'POST',
+    body: { email },
+    auth: false,
+  });
+}
+
+export async function confirmPasswordReset(token, password) {
+  return request('/auth/password-reset/confirm', {
+    method: 'POST',
+    body: { token, password },
+    auth: false,
+  });
 }
 
 export async function me() {
@@ -199,13 +210,17 @@ export async function deleteAdminUser(id) {
 // Modo Demonstração: entra numa conta isolada, limitada a 15 orçamentos.
 export async function demo() {
   const data = await request('/auth/demo', { method: 'POST', body: {}, auth: false });
-  requireToken(data, 'modo Demonstração');
-  setToken(data.token);
-  return data; // { token, user }
+  requireUser(data, 'modo Demonstração');
+  csrfToken = null;
+  return data;
 }
 
 export async function logout() {
-  clearToken();
+  try {
+    return await request('/auth/logout', { method: 'POST' });
+  } finally {
+    csrfToken = null;
+  }
 }
 
 // --- Obras ------------------------------------------------------------------

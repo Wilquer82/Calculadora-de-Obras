@@ -4,8 +4,16 @@ const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 const cors = require('cors');
 const { OAuth2Client } = require('google-auth-library');
-const { randomBytes, randomUUID, scrypt, timingSafeEqual } = require('node:crypto');
+const {
+  createHash,
+  createHmac,
+  randomBytes,
+  randomUUID,
+  scrypt,
+  timingSafeEqual,
+} = require('node:crypto');
 const { promisify } = require('node:util');
+const mailer = require('./mailer');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -19,11 +27,18 @@ const googleOAuthClient = new OAuth2Client();
 const scryptAsync = promisify(scrypt);
 const PASSWORD_MIN_LENGTH = 12;
 const PASSWORD_MAX_LENGTH = 128;
+const SESSION_COOKIE_NAME = 'calculadora_obra_session';
+const SESSION_COOKIE_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
+const PASSWORD_RESET_TTL_MS = 30 * 60 * 1000;
+const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
-const CLIENT_URLS = String(process.env.CLIENT_URL || 'http://localhost:5173')
+const CONFIGURED_CLIENT_URLS = String(process.env.CLIENT_URL || '')
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
+const CLIENT_URLS = (CONFIGURED_CLIENT_URLS.length ? CONFIGURED_CLIENT_URLS : ['http://localhost:5173'])
+  .map((origin) => origin.replace(/\/+$/, ''));
 
 // ---------------------------------------------------------------------------
 // Modo Demonstração
@@ -33,6 +48,24 @@ const DEMO_BUDGET_LIMIT = 15;
 const DEMO_NAME = 'Demonstração';
 const DEMO_WHATSAPP = '00000000000';
 
+app.disable('x-powered-by');
+if (process.env.NODE_ENV === 'production') app.set('trust proxy', 1);
+app.use((req, res, next) => {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+  });
+  if (process.env.NODE_ENV === 'production' && !req.secure) {
+    return res.status(400).json({ error: 'HTTPS é obrigatório.' });
+  }
+  if (process.env.NODE_ENV === 'production' && req.secure) {
+    res.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
 app.use(cors({ origin: CLIENT_URLS, credentials: true }));
 app.use(express.json());
 
@@ -41,6 +74,89 @@ app.use(express.json());
 // ---------------------------------------------------------------------------
 const normalizeEmail = (email) => String(email || '').trim().toLowerCase();
 const normalizeWhatsapp = (whatsapp) => String(whatsapp || '').replace(/\D/g, '');
+const isValidEmail = (email) => email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+
+function sessionCookieOptions() {
+  return {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
+    path: '/',
+    maxAge: SESSION_COOKIE_MAX_AGE,
+  };
+}
+
+function setSessionCookie(res, user) {
+  res.cookie(SESSION_COOKIE_NAME, signToken(user._id, user.tokenVersion), sessionCookieOptions());
+}
+
+function clearSessionCookie(res) {
+  const { maxAge, ...options } = sessionCookieOptions();
+  res.clearCookie(SESSION_COOKIE_NAME, options);
+}
+
+function readCookie(req, name) {
+  const cookie = String(req.headers.cookie || '')
+    .split(';')
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(`${name}=`));
+  if (!cookie) return null;
+  try {
+    return decodeURIComponent(cookie.slice(name.length + 1));
+  } catch {
+    return null;
+  }
+}
+
+function deriveCsrfToken(sessionToken) {
+  return createHmac('sha256', SESSION_SECRET).update(`csrf:${sessionToken}`).digest('hex');
+}
+
+function safeStringEqual(left, right) {
+  if (typeof left !== 'string' || typeof right !== 'string') return false;
+  const leftBuffer = Buffer.from(left);
+  const rightBuffer = Buffer.from(right);
+  return leftBuffer.length === rightBuffer.length && timingSafeEqual(leftBuffer, rightBuffer);
+}
+
+function issueSession(res, user) {
+  setSessionCookie(res, user);
+  return { user: publicUser(user) };
+}
+
+function rateLimit({ scope, limit, windowMs }) {
+  return async (req, res, next) => {
+    try {
+      const identity = req.ip || req.socket.remoteAddress || 'unknown';
+      const identityHash = createHmac('sha256', SESSION_SECRET)
+        .update(`${scope}:${identity}`)
+        .digest('hex');
+      const windowStart = Math.floor(Date.now() / windowMs) * windowMs;
+      const bucket = await RateLimitBucket.findOneAndUpdate(
+        { _id: `${identityHash}:${windowStart}` },
+        {
+          $inc: { count: 1 },
+          $setOnInsert: { expiresAt: new Date(windowStart + windowMs * 2) },
+        },
+        { upsert: true, new: true, setDefaultsOnInsert: true },
+      ).lean();
+      const resetAt = windowStart + windowMs;
+      const retryAfter = Math.max(1, Math.ceil((resetAt - Date.now()) / 1000));
+      res.set({
+        'RateLimit-Limit': String(limit),
+        'RateLimit-Remaining': String(Math.max(0, limit - bucket.count)),
+        'RateLimit-Reset': String(Math.ceil(resetAt / 1000)),
+      });
+      if (bucket.count > limit) {
+        res.set('Retry-After', String(retryAfter));
+        return res.status(429).json({ error: 'Muitas tentativas. Aguarde antes de tentar novamente.' });
+      }
+      return next();
+    } catch (error) {
+      return next(error);
+    }
+  };
+}
 
 function validatePassword(password) {
   if (typeof password !== 'string' || password.length < PASSWORD_MIN_LENGTH || password.length > PASSWORD_MAX_LENGTH) {
@@ -94,6 +210,11 @@ const userSchema = new mongoose.Schema(
     isActive: { type: Boolean, default: true },
     tokenVersion: { type: Number, default: 0 },
     role: { type: String, enum: ['user', 'admin'], default: 'user' },
+    passwordResetTokenHash: { type: String, default: null, index: true },
+    passwordResetExpiresAt: { type: Date, default: null },
+    lastLoginIpHash: { type: String, default: null },
+    lastLoginAt: { type: Date, default: null },
+    lastLoginAlertAt: { type: Date, default: null },
   },
   { timestamps: true }
 );
@@ -166,32 +287,53 @@ const budgetItemSchema = new mongoose.Schema(
 );
 const BudgetItem = mongoose.model('BudgetItem', budgetItemSchema);
 
+const rateLimitBucketSchema = new mongoose.Schema(
+  {
+    _id: { type: String },
+    count: { type: Number, required: true, default: 0 },
+    expiresAt: { type: Date, required: true },
+  },
+  { versionKey: false, collection: 'rate_limit_buckets' },
+);
+rateLimitBucketSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+const RateLimitBucket = mongoose.model('RateLimitBucket', rateLimitBucketSchema);
+
 // ---------------------------------------------------------------------------
 // Middleware de autenticação
 // ---------------------------------------------------------------------------
 function auth(req, res, next) {
-  const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
-  if (!token) return res.status(401).json({ error: 'Token não informado.' });
+  const cookieToken = readCookie(req, SESSION_COOKIE_NAME);
+  if (!cookieToken) return res.status(401).json({ error: 'Sessão não informada.' });
   let payload;
   try {
-    payload = jwt.verify(token, SESSION_SECRET);
+    payload = jwt.verify(cookieToken, SESSION_SECRET);
   } catch (err) {
+    clearSessionCookie(res);
     return res.status(401).json({ error: 'Token inválido ou expirado.' });
   }
   if (!payload.userId || !mongoose.isValidObjectId(payload.userId)) {
+    clearSessionCookie(res);
     return res.status(401).json({ error: 'Token inválido ou expirado.' });
   }
   User.findById(payload.userId)
     .select('isActive tokenVersion')
     .then((user) => {
       if (!user || user.isActive === false) {
+        clearSessionCookie(res);
         return res.status(401).json({ error: 'Conta desativada ou não encontrada.' });
       }
       if ((payload.tokenVersion ?? 0) !== (user.tokenVersion ?? 0)) {
+        clearSessionCookie(res);
         return res.status(401).json({ error: 'Sessão encerrada. Entre novamente.' });
       }
       req.userId = String(user._id);
+      req.sessionToken = cookieToken;
+      if (UNSAFE_METHODS.has(req.method)) {
+        const csrfToken = req.get('X-CSRF-Token');
+        if (!safeStringEqual(csrfToken, deriveCsrfToken(cookieToken))) {
+          return res.status(403).json({ error: 'Verificação de segurança da sessão falhou.' });
+        }
+      }
       return next();
     })
     .catch(next);
@@ -298,6 +440,36 @@ async function findManagedUser(req, res) {
   return managedUser;
 }
 
+async function recordSuccessfulLogin(user, req) {
+  const ipAddress = req.ip || req.socket.remoteAddress || 'desconhecido';
+  const ipHash = createHmac('sha256', SESSION_SECRET).update(ipAddress).digest('hex');
+  const now = new Date();
+  const isNewNetwork = Boolean(user.lastLoginIpHash && user.lastLoginIpHash !== ipHash);
+  const canSendAlert =
+    isNewNetwork &&
+    (!user.lastLoginAlertAt || now.getTime() - new Date(user.lastLoginAlertAt).getTime() >= 60 * 60 * 1000);
+
+  user.lastLoginIpHash = ipHash;
+  user.lastLoginAt = now;
+  if (canSendAlert) user.lastLoginAlertAt = now;
+  await user.save();
+
+  if (!canSendAlert) return;
+  if (!mailer.isEmailConfigured()) {
+    console.warn('[security] Alerta de novo login não enviado: SMTP não configurado.');
+    return;
+  }
+  try {
+    await mailer.sendEmail({
+      to: user.email,
+      subject: 'Novo acesso à sua conta Calculadora de Obra',
+      text: `Detectamos um acesso à sua conta a partir de uma nova rede (IP ${ipAddress}) em ${now.toLocaleString('pt-BR')}. Se não foi você, redefina sua senha imediatamente.`,
+    });
+  } catch (error) {
+    console.error('[security] Falha ao enviar alerta de novo login:', error.message);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Saúde
 // ---------------------------------------------------------------------------
@@ -308,7 +480,7 @@ app.get('/api/health', (req, res) => {
 // ---------------------------------------------------------------------------
 // Auth
 // ---------------------------------------------------------------------------
-app.post('/api/auth/register', async (req, res, next) => {
+app.post('/api/auth/register', rateLimit({ scope: 'auth-register', limit: 5, windowMs: 60 * 60 * 1000 }), async (req, res, next) => {
   try {
     const { name, email, whatsapp, password } = req.body || {};
     const cleanEmail = normalizeEmail(email);
@@ -325,14 +497,15 @@ app.post('/api/auth/register', async (req, res, next) => {
       whatsapp: cleanWhatsapp,
       passwordHash: await hashPassword(password),
     });
-    return res.status(201).json({ token: signToken(user._id, user.tokenVersion), user: publicUser(user) });
+    await recordSuccessfulLogin(user, req);
+    return res.status(201).json(issueSession(res, user));
   } catch (err) {
     if (err && err.code === 11000) return res.status(409).json({ error: 'Já existe uma conta com esse e-mail.' });
     return next(err);
   }
 });
 
-app.post('/api/auth/login', async (req, res, next) => {
+app.post('/api/auth/login', rateLimit({ scope: 'auth-login', limit: 10, windowMs: RATE_LIMIT_WINDOW_MS }), async (req, res, next) => {
   try {
     const { email, password } = req.body || {};
     const cleanEmail = normalizeEmail(email);
@@ -341,13 +514,14 @@ app.post('/api/auth/login', async (req, res, next) => {
     if (!user || user.isActive === false || !user.passwordHash || !(await verifyPassword(password, user.passwordHash))) {
       return res.status(401).json({ error: 'E-mail ou senha incorretos.' });
     }
-    return res.json({ token: signToken(user._id, user.tokenVersion), user: publicUser(user) });
+    await recordSuccessfulLogin(user, req);
+    return res.json(issueSession(res, user));
   } catch (err) {
     return next(err);
   }
 });
 
-app.post('/api/auth/google', async (req, res, next) => {
+app.post('/api/auth/google', rateLimit({ scope: 'auth-google', limit: 10, windowMs: RATE_LIMIT_WINDOW_MS }), async (req, res, next) => {
   if (!GOOGLE_CLIENT_ID) {
     return res.status(503).json({ error: 'O login com Google ainda não está configurado neste serviço.' });
   }
@@ -406,13 +580,15 @@ app.post('/api/auth/google', async (req, res, next) => {
     if (user.isActive === false) {
       return res.status(403).json({ error: 'Esta conta está desativada. Fale com o administrador.' });
     }
-    return res.status(created ? 201 : 200).json({ token: signToken(user._id, user.tokenVersion), user: publicUser(user) });
+    await recordSuccessfulLogin(user, req);
+    return res.status(created ? 201 : 200).json(issueSession(res, user));
   } catch (err) {
     if (err && err.code === 11000) {
       try {
         const user = await User.findOne({ email: normalizeEmail(payload.email) });
         if (user?.googleId === payload.sub && user.isActive !== false) {
-          return res.json({ token: signToken(user._id, user.tokenVersion), user: publicUser(user) });
+          await recordSuccessfulLogin(user, req);
+          return res.json(issueSession(res, user));
         }
         if (user?.googleId === payload.sub) {
           return res.status(403).json({ error: 'Esta conta está desativada. Fale com o administrador.' });
@@ -427,7 +603,7 @@ app.post('/api/auth/google', async (req, res, next) => {
 });
 
 // Modo Demonstração: gera uma conta isolada por sessão, limitada a 15 orçamentos.
-app.post('/api/auth/demo', async (req, res, next) => {
+app.post('/api/auth/demo', rateLimit({ scope: 'auth-demo', limit: 5, windowMs: 60 * 60 * 1000 }), async (req, res, next) => {
   try {
     const demoUser = await User.create({
       name: DEMO_NAME,
@@ -435,7 +611,88 @@ app.post('/api/auth/demo', async (req, res, next) => {
       whatsapp: DEMO_WHATSAPP,
       isDemo: true,
     });
-    return res.json({ token: signToken(demoUser._id, demoUser.tokenVersion), user: publicUser(demoUser) });
+    return res.json(issueSession(res, demoUser));
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.get('/api/auth/csrf', auth, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  return res.json({ csrfToken: deriveCsrfToken(req.sessionToken) });
+});
+
+app.post('/api/auth/logout', auth, (req, res) => {
+  clearSessionCookie(res);
+  return res.json({ message: 'Sessão encerrada.' });
+});
+
+app.post('/api/auth/password-reset', rateLimit({ scope: 'auth-password-reset', limit: 5, windowMs: 60 * 60 * 1000 }), async (req, res, next) => {
+  try {
+    const email = normalizeEmail(req.body?.email);
+    if (!isValidEmail(email)) return res.status(400).json({ error: 'Informe um e-mail válido.' });
+    if (!mailer.isEmailConfigured()) {
+      return res.status(503).json({ error: 'A redefinição por e-mail não está configurada neste serviço.' });
+    }
+
+    const user = await User.findOne({
+      email,
+      isActive: { $ne: false },
+      isDemo: { $ne: true },
+    });
+    if (user) {
+      const token = randomBytes(32).toString('hex');
+      user.passwordResetTokenHash = createHash('sha256').update(token).digest('hex');
+      user.passwordResetExpiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS);
+      await user.save();
+
+      const resetUrl = new URL('/', CLIENT_URLS[0]);
+      resetUrl.hash = `reset-password=${token}`;
+      try {
+        await mailer.sendEmail({
+          to: user.email,
+          subject: 'Redefina sua senha da Calculadora de Obra',
+          text: `Recebemos uma solicitação para redefinir sua senha. Acesse este link nos próximos 30 minutos: ${resetUrl.toString()}\n\nSe você não solicitou a redefinição, ignore esta mensagem.`,
+        });
+      } catch (error) {
+        console.error('[security] Falha ao enviar e-mail de redefinição:', error.message);
+      }
+    }
+    return res.status(202).json({ message: 'Se existir uma conta para este e-mail, enviaremos um link de redefinição.' });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.post('/api/auth/password-reset/confirm', rateLimit({ scope: 'auth-password-reset-confirm', limit: 10, windowMs: RATE_LIMIT_WINDOW_MS }), async (req, res, next) => {
+  try {
+    const { token, password } = req.body || {};
+    const passwordError = validatePassword(password);
+    if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token) || passwordError) {
+      return res.status(400).json({ error: passwordError || 'Link de redefinição inválido ou expirado.' });
+    }
+
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+    const filter = {
+      passwordResetTokenHash: tokenHash,
+      passwordResetExpiresAt: { $gt: new Date() },
+      isActive: { $ne: false },
+      isDemo: { $ne: true },
+    };
+    const candidate = await User.findOne(filter);
+    if (!candidate) return res.status(400).json({ error: 'Link de redefinição inválido ou expirado.' });
+
+    const passwordHash = await hashPassword(password);
+    const user = await User.findOneAndUpdate(
+      filter,
+      {
+        $set: { passwordHash, passwordResetTokenHash: null, passwordResetExpiresAt: null },
+        $inc: { tokenVersion: 1 },
+      },
+      { new: true, runValidators: true },
+    );
+    if (!user) return res.status(400).json({ error: 'Link de redefinição inválido ou expirado.' });
+    return res.json({ message: 'Senha redefinida. Entre novamente com a nova senha.' });
   } catch (err) {
     return next(err);
   }
@@ -461,11 +718,10 @@ app.put('/api/auth/password', auth, async (req, res, next) => {
     if (user.isDemo) return res.status(403).json({ error: 'Contas de demonstração não podem definir senha.' });
     user.passwordHash = await hashPassword(password);
     user.tokenVersion = (user.tokenVersion || 0) + 1;
+    user.passwordResetTokenHash = null;
+    user.passwordResetExpiresAt = null;
     await user.save();
-    return res.json({
-      token: signToken(user._id, user.tokenVersion),
-      user: publicUser(user),
-    });
+    return res.json(issueSession(res, user));
   } catch (err) {
     return next(err);
   }
@@ -561,6 +817,8 @@ app.put('/api/admin/users/:id/password', requireAdmin, async (req, res, next) =>
     if (!user) return;
     user.passwordHash = await hashPassword(req.body.password);
     user.tokenVersion = (user.tokenVersion || 0) + 1;
+    user.passwordResetTokenHash = null;
+    user.passwordResetExpiresAt = null;
     await user.save();
     return res.json({ user: adminUserRecord(user) });
   } catch (err) {
@@ -998,6 +1256,26 @@ app.use((err, req, res, next) => {
 async function start() {
   if (!MONGODB_URI) throw new Error('MONGODB_URI não configurado. Defina essa variável no ambiente do servidor.');
   if (!SESSION_SECRET || SESSION_SECRET.length < 32) throw new Error('SESSION_SECRET deve conter pelo menos 32 caracteres.');
+  if (process.env.NODE_ENV === 'production' && !CONFIGURED_CLIENT_URLS.length) {
+    throw new Error('CLIENT_URL deve conter ao menos a origem HTTPS do front-end em produção.');
+  }
+  for (const origin of CLIENT_URLS) {
+    let parsedOrigin;
+    try {
+      parsedOrigin = new URL(origin);
+    } catch {
+      throw new Error(`CLIENT_URL contém uma origem inválida: ${origin}.`);
+    }
+    if (
+      !['http:', 'https:'].includes(parsedOrigin.protocol) ||
+      parsedOrigin.origin !== origin ||
+      (process.env.NODE_ENV === 'production' && parsedOrigin.protocol !== 'https:')
+    ) {
+      throw new Error(`CLIENT_URL deve conter somente origens${process.env.NODE_ENV === 'production' ? ' HTTPS' : ''}, sem caminhos: ${origin}.`);
+    }
+  }
+  const emailConfiguration = mailer.getEmailConfiguration();
+  if (emailConfiguration.error) throw new Error(emailConfiguration.error);
   if (Boolean(ADMIN_EMAIL) !== Boolean(ADMIN_PASSWORD)) {
     throw new Error('ADMIN_EMAIL e ADMIN_PASSWORD devem ser configurados juntos.');
   }
@@ -1007,6 +1285,7 @@ async function start() {
     if (passwordError) throw new Error(`ADMIN_PASSWORD inválida: ${passwordError}`);
   }
   await mongoose.connect(MONGODB_URI, { dbName: MONGODB_DATABASE });
+  await RateLimitBucket.createIndexes();
   console.log(`[server] MongoDB conectado ao banco ${MONGODB_DATABASE}.`);
   if (ADMIN_EMAIL && ADMIN_PASSWORD) {
     let admin = await User.findOne({ email: ADMIN_EMAIL });
@@ -1037,4 +1316,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { app, User, Obra, signToken, hashPassword, verifyPassword };
+module.exports = { app, User, Obra, RateLimitBucket, signToken, hashPassword, verifyPassword };

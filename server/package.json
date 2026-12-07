@@ -5,9 +5,10 @@
         "express": "^4.19.2",
         "google-auth-library": "^10.0.0",
         "jsonwebtoken": "^9.0.2",
-        "mongoose": "^8.4.0"
+        "mongoose": "^8.4.0",
+        "nodemailer": "^10.6.4"
     },
-    "description": "Backend da Calculadora de Obra \u2014 API de autentica\u00e7\u00e3o, obras e or\u00e7amentos.",
+    "description": "Backend da Calculadora de Obra — API de autenticação, obras e orçamentos.",
     "engines": {
         "node": ">=18"
     },

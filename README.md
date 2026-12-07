@@ -9,7 +9,8 @@ App MERN para mestre de obras e construtores calcularem materiais e montarem or�
 - **24 calculadoras** em `client/src/calculations.js`: parede, concreto, reboco, contrapiso, ferragem, colunas, fundação, vigas, laje, escada, piso, chapisco, pintura, telhado, gesso, azulejo, impermeabilização, fossa/caixa d'água, elétrica, hidráulica, madeira/escoramento, terraplanagem, mão de obra e muro de arrimo.
   - Parede/muro abate portas, janelas e portões e inclui colunas de canto/intermediárias, viga de amarração, baldrame e verga/contraverga.
   - Decimais com vírgula funcionam (`0,975` = 0,975 m³, não 975). Margem de perda ajustável de 5% a 10%.
-- **Login:** cadastro com nome, e-mail, WhatsApp e senha (mínimo de 12 caracteres), ou entrada com Google; sessão JWT de 30 dias. Cada requisição autenticada confere no banco se a conta está ativa e se a versão da sessão continua válida. Cada usuário vê apenas suas obras, orçamentos e empreitas.
+- **Login:** cadastro com nome, e-mail, WhatsApp e senha (mínimo de 12 caracteres), ou entrada com Google. A sessão de 30 dias fica em cookie `HttpOnly`, `Secure` em produção e protegida contra CSRF; o JWT não é enviado ao JavaScript nem armazenado no navegador. Login, cadastro e recuperação têm limites de tentativas persistidos no MongoDB. Um novo IP gera aviso por e-mail quando SMTP está configurado.
+- **Recuperação de senha:** link de uso único, válido por 30 minutos, enviado por SMTP. A solicitação não revela se o e-mail está cadastrado. Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` e `MAIL_FROM` no backend; a porta 587 exige STARTTLS e a 465 usa TLS implícito. Sem SMTP, recuperação retorna indisponibilidade, mas login e cadastro continuam funcionando.
 - **Modo Demonstração:** cada sessão recebe uma conta isolada, limitada a **15 orçamentos**. Usuários com conta própria não têm limite.
 - **Painel Admin:** configuração opcional por `ADMIN_EMAIL` e `ADMIN_PASSWORD` no backend. O perfil Admin acessa o painel de gestão: métricas de uso, lista de logins/cadastros, obras e orçamentos, incluindo itens e totais. Pode criar e editar contas de usuário, redefinir suas senhas e desativar/reativar o acesso. Não acessa as telas operacionais nem pode criar, editar ou excluir obras e orçamentos; a API também bloqueia essas gravações.
 - **Obras e orçamentos:** obra com endereço próprio e dados de cliente (incluindo endereço) e profissional; orçamento avulso, por parte/etapa de obra ou empreita (mão de obra por etapa, por m² ou valor fechado, com prazo). Modo "Mostrar ao cliente".
@@ -47,7 +48,9 @@ Para ativar o login Google localmente, informe o mesmo ID de cliente OAuth Web e
 - **Banco:** MongoDB, acessado pelo back-end com **Mongoose** (`server/index.js`). Não há banco no front-end: o Static Site só faz chamadas HTTP para o back-end.
 - **Conexão:** o back-end lê a string de conexão da variável de ambiente **`MONGODB_URI`** (com exatamente esse nome, em maiúsculas) e seleciona explicitamente o banco **`CalculoObras`**, mesmo que a URI não tenha o nome do banco no caminho. MongoDB cria o banco quando a aplicação grava o primeiro documento. Sem `MONGODB_URI` ou sem um `SESSION_SECRET` com pelo menos 32 caracteres, o servidor encerra a inicialização e o Render informa a configuração ausente.
 - **Dados existentes:** apontar o app para `CalculoObras` não apaga o banco anterior; ele permanece no cluster, mas não será usado por esta versão do app. Exclua-o manualmente no Atlas somente depois de confirmar que não precisa dos dados e ter um backup.
-- **Sessão:** o login usa senha derivada com `scrypt` e gera um JWT de 30 dias, assinado com **`SESSION_SECRET`**. Cada requisição autenticada confere a conta e a versão da sessão no banco; troca de senha, redefinição administrativa ou desativação invalida sessões existentes. Ao trocar a própria senha, a conta recebe um novo token e as outras sessões são encerradas. Cada usuário só vê as suas obras, orçamentos e empreitas. O modo Demonstração cria uma conta isolada por sessão, limitada a 15 orçamentos.
+- **Sessão:** o login usa senha derivada com `scrypt` e assina o JWT de 30 dias com **`SESSION_SECRET`**. O JWT é entregue apenas em cookie `HttpOnly`; gravações com cookie exigem token CSRF. Cada requisição autenticada confere a conta e a versão da sessão no banco; troca de senha, redefinição administrativa ou desativação invalida sessões existentes. Cada usuário só vê as suas obras, orçamentos e empreitas. O modo Demonstração cria uma conta isolada por sessão, limitada a 15 orçamentos.
+- **Atualização de sessão:** após o deploy desta migração, sessões antigas mantidas em `localStorage` não são aceitas; a pessoa precisa entrar novamente uma vez para receber o cookie protegido.
+- **Segurança do navegador:** o backend restringe CORS a `CLIENT_URL`, valida que as origens de produção são HTTPS, e envia cabeçalhos de segurança. O Blueprint do Static Site configura CSP, HSTS e cabeçalhos adicionais. O deploy padrão permite a origem Render `calculadora-de-obra-api.onrender.com`; ajuste a política CSP em `render.yaml` se usar outro domínio para a API.
 - **Orçamentos:** orçamento e itens são gravados numa transação MongoDB; o servidor calcula os totais de cada item a partir de quantidade × preço unitário. O banco MongoDB precisa suportar transações (por exemplo, um cluster Atlas).
 - **URLs:** o back-end lê **`CLIENT_URL`** (URL do front, usada no CORS). O front lê **`VITE_API_URL`** no momento do build (URL do back-end, **sem `/api` no final** — o código já acrescenta `/api` em cada chamada).
 
@@ -55,7 +58,7 @@ Para ativar o login Google localmente, informe o mesmo ID de cliente OAuth Web e
 
 | Serviço | Onde | Variáveis |
 |---|---|---|
-| Web Service (back-end) | Dashboard do Render → serviço do back-end → **Environment** | `MONGODB_URI` (string do MongoDB), `SESSION_SECRET` (pelo menos 32 caracteres), `CLIENT_URL` (URL do front), `GOOGLE_CLIENT_ID` (opcional; mesmo ID OAuth Web usado no front), `ADMIN_EMAIL` e `ADMIN_PASSWORD` (opcionais; configurar juntos para provisionar o Admin) |
+| Web Service (back-end) | Dashboard do Render → serviço do back-end → **Environment** | `MONGODB_URI` (string do MongoDB), `SESSION_SECRET` (pelo menos 32 caracteres), `CLIENT_URL` (origem HTTPS do front), `GOOGLE_CLIENT_ID` (opcional; mesmo ID OAuth Web usado no front), `ADMIN_EMAIL` e `ADMIN_PASSWORD` (opcionais; configurar juntos para provisionar o Admin), `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` e `MAIL_FROM` (opcionais; configurar juntos para recuperação e alertas por e-mail) |
 | Static Site (front) | Dashboard do Render → Static Site → **Environment** | `VITE_API_URL` (URL primária exibida pelo Web Service, sem `/api` no final), `VITE_GOOGLE_CLIENT_ID` (opcional; mesmo ID OAuth Web do backend) |
 
 Use `MONGODB_URI`, não `mongo_uri` nem `MONGO_URI`; os nomes das variáveis diferenciam maiúsculas de minúsculas. Mantenha a URI e o segredo apenas nas variáveis do Render e no `.env` local, nunca no repositório. Se credenciais MongoDB que já foram compartilhadas ainda estiverem ativas, troque-as no Atlas e atualize a variável no Render.
@@ -71,7 +74,7 @@ Depois de mudar qualquer variável no Static Site, é preciso fazer **redeploy**
 
 Ao criar uma conta pelo painel, o Admin define uma senha inicial e deve compartilhá-la com a pessoa por um canal seguro; o sistema não envia e-mail. A redefinição administrativa define uma nova senha diretamente, armazena somente o hash e encerra as sessões anteriores. “Excluir cadastro” desativa o login e invalida as sessões, mas preserva obras e orçamentos históricos; o Admin pode reativar o acesso depois. Isso não é uma solicitação de exclusão/anonimização de dados pessoais.
 
-O painel inclui as contas de demonstração nas métricas e listas, mas não permite alterá-las. As operações normais de obras e orçamentos continuam limitadas à conta autenticada. O app ainda não oferece link de redefinição por e-mail com expiração nem envio de avisos de login suspeito.
+O painel inclui as contas de demonstração nas métricas e listas, mas não permite alterá-las. As operações normais de obras e orçamentos continuam limitadas à conta autenticada. A recuperação por e-mail e os avisos de novo IP dependem da configuração SMTP completa. Não há upload de arquivos nem integração de pagamentos no app.
 
 ### Login com Google
 
@@ -107,6 +110,7 @@ No Render, crie um **MongoDB** (ou use um cluster no MongoDB Atlas) e copie a st
   - `MONGODB_URI` — string de conexão do MongoDB
   - `SESSION_SECRET` — segredo aleatório de pelo menos 32 caracteres (no Blueprint, pode ser gerado pelo Render)
   - `CLIENT_URL` — URL primária do Static Site no Render
+  - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` e `MAIL_FROM` — configure todos para habilitar recuperação de senha e avisos de novo IP (opcional)
   - `PORT` — o Render define sozinho; o servidor já lê `process.env.PORT`
 
 ### 3. Frontend — Static Site
@@ -126,15 +130,19 @@ Ou use o `render.yaml` na raiz (Blueprint): no Render, **New → Blueprint**, ap
 
 ## API (resumo)
 
-- `POST /api/auth/register` `{name, email, whatsapp, password}` → `{token, user}`
-- `POST /api/auth/login` `{email, password}` → `{token, user}`
-- `POST /api/auth/google` `{credential}` → `{token, user}` (requer `GOOGLE_CLIENT_ID`)
-- `PUT /api/auth/password` `{password}` (Bearer) → define a senha da conta autenticada
-- `GET /api/auth/me` (Bearer)
-- `GET /api/admin/overview` (Bearer Admin) → contagens de contas, obras e orçamentos, incluindo demonstrações
-- `GET /api/admin/users?page=1&limit=20`, `GET /api/admin/obras?page=1&limit=20`, `GET /api/admin/budgets?page=1&limit=20` (Bearer Admin; `limit` máximo 50)
-- `POST /api/admin/users` `{name, email, whatsapp, password}`, `PUT /api/admin/users/:id` `{name, email, whatsapp}`, `PUT /api/admin/users/:id/password` `{password}`, `PATCH /api/admin/users/:id/status` `{isActive}`, `DELETE /api/admin/users/:id` (Bearer Admin; exclusão lógica/desativação, mantendo dados históricos)
-- `GET /api/admin/budgets/:id` (Bearer Admin) → orçamento, itens e totais
+- Login, cadastro e login com Google definem um cookie de sessão `HttpOnly` e retornam `{user}`; não retornam nem aceitam JWT Bearer. As chamadas do navegador incluem o cookie. Requisições autenticadas `POST`, `PUT`, `PATCH` e `DELETE` também exigem `X-CSRF-Token`, obtido em `GET /api/auth/csrf`.
+- `POST /api/auth/register` `{name, email, whatsapp, password}` → `{user}`
+- `POST /api/auth/login` `{email, password}` → `{user}`
+- `POST /api/auth/google` `{credential}` → `{user}` (requer `GOOGLE_CLIENT_ID`)
+- `POST /api/auth/demo` → `{user}` e cookie de sessão de demonstração
+- `GET /api/auth/csrf`, `GET /api/auth/me` (cookie de sessão)
+- `POST /api/auth/logout` (cookie de sessão + CSRF)
+- `POST /api/auth/password-reset` `{email}` e `POST /api/auth/password-reset/confirm` `{token, password}` (a confirmação usa link de uso único com expiração)
+- `PUT /api/auth/password` `{password}` (cookie de sessão + CSRF) → define a senha da conta autenticada
+- `GET /api/admin/overview` (cookie de sessão Admin) → contagens de contas, obras e orçamentos, incluindo demonstrações
+- `GET /api/admin/users?page=1&limit=20`, `GET /api/admin/obras?page=1&limit=20`, `GET /api/admin/budgets?page=1&limit=20` (cookie de sessão Admin; `limit` máximo 50)
+- `POST /api/admin/users` `{name, email, whatsapp, password}`, `PUT /api/admin/users/:id` `{name, email, whatsapp}`, `PUT /api/admin/users/:id/password` `{password}`, `PATCH /api/admin/users/:id/status` `{isActive}`, `DELETE /api/admin/users/:id` (cookie de sessão Admin + CSRF; exclusão lógica/desativação, mantendo dados históricos)
+- `GET /api/admin/budgets/:id` (cookie de sessão Admin) → orçamento, itens e totais
 - `GET/POST /api/obras`, `GET/PUT/DELETE /api/obras/:id`
 - `GET/POST /api/budgets`, `GET/PUT/DELETE /api/budgets/:id`
 - `POST /api/budgets/:id/items`, `DELETE /api/budgets/:id/items/:itemId`

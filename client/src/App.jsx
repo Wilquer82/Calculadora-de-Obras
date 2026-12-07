@@ -41,7 +41,6 @@ import {
   getBudget,
   getAdminBudget,
   getAdminOverview,
-  getToken,
   listAdminRecords,
   listBudgets,
   listObras,
@@ -50,6 +49,8 @@ import {
   logout,
   me,
   register,
+  requestPasswordReset,
+  confirmPasswordReset,
   resetAdminUserPassword,
   setPassword,
   updateAdminUser,
@@ -249,10 +250,18 @@ function buildBudgetText({ budget, items, showPrices, laborTotal }) {
 export default function App() {
   const [user, setUser] = useState(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
-  const [authMode, setAuthMode] = useState('login'); // 'login' | 'cadastro'
+  const [passwordResetToken, setPasswordResetToken] = useState(
+    () => new URLSearchParams(window.location.hash.slice(1)).get('reset-password') || '',
+  );
+  const [authMode, setAuthMode] = useState(() => (
+    new URLSearchParams(window.location.hash.slice(1)).has('reset-password') ? 'redefinir' : 'login'
+  ));
   const [authForm, setAuthForm] = useState({ name: '', email: '', whatsapp: '', password: '' });
   const [authError, setAuthError] = useState('');
+  const [authStatus, setAuthStatus] = useState('');
+  const [logoutError, setLogoutError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
+  const [resetPasswordForm, setResetPasswordForm] = useState({ password: '', confirm: '' });
   const [passwordForm, setPasswordForm] = useState({ password: '', confirm: '' });
   const [passwordMessage, setPasswordMessage] = useState('');
   const [passwordMessageKind, setPasswordMessageKind] = useState('status');
@@ -293,6 +302,9 @@ export default function App() {
   const [selectedBudgetId, setSelectedBudgetId] = useState('');
   const [budgetDetail, setBudgetDetail] = useState(null);
   const [showClientMode, setShowClientMode] = useState(false);
+  const [professionalLogo, setProfessionalLogo] = useState({ ownerId: '', dataUrl: '' });
+  const [logoNotice, setLogoNotice] = useState({ text: '', kind: 'status' });
+  const [pdfNotice, setPdfNotice] = useState('');
   const [waTarget, setWaTarget] = useState('cliente'); // cliente | profissional | ambos
   const [waSentNote, setWaSentNote] = useState('');
   const [waSentNoteKind, setWaSentNoteKind] = useState('status');
@@ -393,17 +405,13 @@ export default function App() {
 
   useEffect(() => {
     async function boot() {
-      if (!getToken()) {
-        setCheckingAuth(false);
-        return;
-      }
       try {
         const data = await me();
         setUser(data.user);
         if (data.user.isAdmin) setTab('admin');
-      } catch {
-        logout();
+      } catch (error) {
         setUser(null);
+        if (error.status !== 401) setAuthError(error.message || 'Não foi possível verificar sua sessão.');
       } finally {
         setCheckingAuth(false);
       }
@@ -475,6 +483,20 @@ export default function App() {
       budgetsRequestId.current += 1;
     };
   }, [user]);
+
+  useEffect(() => {
+    const ownerId = user?.id;
+    setProfessionalLogo({ ownerId: '', dataUrl: '' });
+    setLogoNotice({ text: '', kind: 'status' });
+    if (!ownerId) return;
+
+    try {
+      const dataUrl = window.localStorage.getItem(`calculadora-de-obra:professional-logo:${ownerId}`);
+      if (dataUrl) setProfessionalLogo({ ownerId, dataUrl });
+    } catch (error) {
+      setLogoNotice({ text: 'Não foi possível carregar a logo salva neste navegador.', kind: 'error' });
+    }
+  }, [user?.id]);
 
   useEffect(() => {
     if (!user?.isAdmin || tab !== 'admin') return undefined;
@@ -736,9 +758,24 @@ export default function App() {
   async function handleAuth(e) {
     e.preventDefault();
     setAuthError('');
+    setAuthStatus('');
     setAuthLoading(true);
     try {
-      if (authMode === 'cadastro') {
+      if (authMode === 'recuperar') {
+        await requestPasswordReset(authForm.email);
+        setAuthStatus('Se existir uma conta para este e-mail, enviaremos um link de redefinição.');
+      } else if (authMode === 'redefinir') {
+        if (resetPasswordForm.password !== resetPasswordForm.confirm) {
+          throw new Error('As senhas não conferem.');
+        }
+        await confirmPasswordReset(passwordResetToken, resetPasswordForm.password);
+        setPasswordResetToken('');
+        setResetPasswordForm({ password: '', confirm: '' });
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+        setAuthMode('login');
+        setAuthForm((current) => ({ ...current, password: '' }));
+        setAuthStatus('Senha redefinida. Entre com sua nova senha.');
+      } else if (authMode === 'cadastro') {
         if (!authForm.name.trim()) throw new Error('Informe o nome.');
         const data = await register(authForm);
         if (!data || !data.user) throw new Error('A API não devolveu os dados da conta. Confira a variável VITE_API_URL no Static Site do Render.');
@@ -769,11 +806,17 @@ export default function App() {
     }
   }
 
-  function handleLogout() {
+  async function handleLogout() {
+    setLogoutError('');
+    try {
+      await logout();
+    } catch (error) {
+      setLogoutError(error.message || 'Não foi possível encerrar a sessão. Tente novamente.');
+      return;
+    }
     obrasRequestId.current += 1;
     budgetsRequestId.current += 1;
     adminDetailRequestId.current += 1;
-    logout();
     setUser(null);
     setTab('calculadoras');
     setBudgets([]);
@@ -952,6 +995,83 @@ export default function App() {
       })
     : '';
 
+  function handleProfessionalLogoUpload(event) {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!file) return;
+    if (!['image/png', 'image/jpeg'].includes(file.type)) {
+      setLogoNotice({ text: 'Selecione uma imagem PNG ou JPG.', kind: 'error' });
+      return;
+    }
+    if (!user?.id) {
+      setLogoNotice({ text: 'Não foi possível identificar a conta para salvar a logo.', kind: 'error' });
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') {
+        setLogoNotice({ text: 'Não foi possível ler a imagem selecionada.', kind: 'error' });
+        return;
+      }
+      try {
+        window.localStorage.setItem(
+          `calculadora-de-obra:professional-logo:${user.id}`,
+          reader.result,
+        );
+        setProfessionalLogo({ ownerId: user.id, dataUrl: reader.result });
+        setLogoNotice({ text: 'Logo salva neste navegador.', kind: 'status' });
+      } catch (error) {
+        setLogoNotice({ text: 'Não foi possível salvar a logo no armazenamento deste navegador.', kind: 'error' });
+      }
+    };
+    reader.onerror = () => {
+      setLogoNotice({ text: 'Não foi possível ler a imagem selecionada.', kind: 'error' });
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function removeProfessionalLogo() {
+    if (!user?.id) return;
+    try {
+      window.localStorage.removeItem(`calculadora-de-obra:professional-logo:${user.id}`);
+      setProfessionalLogo({ ownerId: user.id, dataUrl: '' });
+      setLogoNotice({ text: 'Logo removida.', kind: 'status' });
+    } catch (error) {
+      setLogoNotice({ text: 'Não foi possível remover a logo salva neste navegador.', kind: 'error' });
+    }
+  }
+
+  async function handleDownloadBudgetPdf() {
+    if (!budgetDetail) return;
+    const { budget } = budgetDetail;
+    const obra = obras.find((item) => String(item._id) === String(budget.obraId));
+    const hasCurrentLogo = professionalLogo.ownerId === user?.id;
+
+    setPdfNotice('');
+    try {
+      const { generateBudgetPdf } = await import('./pdf.js');
+      generateBudgetPdf({
+        budget: { ...budget, obra: obra || null },
+        items: (budgetDetail.items || []).map((item) => (
+          showClientMode
+            ? { label: item.label, qty: item.qty, unit: item.unit }
+            : { ...item, unitPrice: brl(item.unitPrice), total: brl(item.total) }
+        )),
+        total: showClientMode ? '' : brl(budgetDetail.total),
+        itemsTotal: showClientMode ? '' : brl(budgetDetail.itemsTotal),
+        laborTotal: showClientMode ? '' : brl(budgetDetail.laborTotal),
+        showClientMode,
+        logoDataUrl: hasCurrentLogo ? professionalLogo.dataUrl : '',
+        proName: budget.proName || user?.name || '',
+        proWhatsapp: budget.proPhone || user?.whatsapp || '',
+        proEmail: user?.email || '',
+      });
+    } catch (error) {
+      setPdfNotice('Não foi possível gerar o PDF. Tente novamente.');
+    }
+  }
+
   function openWhatsApp() {
     if (!budgetDetail) return;
     const b = budgetDetail.budget;
@@ -992,8 +1112,24 @@ export default function App() {
           </div>
         </header>
         <main className="card">
-          <h2>{authMode === 'cadastro' ? 'Criar conta' : 'Entrar'}</h2>
-          <p className="muted">{authMode === 'cadastro' ? 'Acesse sua conta com e-mail e senha.' : 'Entre com o e-mail e a senha da sua conta.'}</p>
+          <h2>
+            {authMode === 'cadastro'
+              ? 'Criar conta'
+              : authMode === 'recuperar'
+                ? 'Recuperar senha'
+                : authMode === 'redefinir'
+                  ? 'Definir nova senha'
+                  : 'Entrar'}
+          </h2>
+          <p className="muted">
+            {authMode === 'cadastro'
+              ? 'Acesse sua conta com e-mail e senha.'
+              : authMode === 'recuperar'
+                ? 'Informe o e-mail da sua conta para receber o link de redefinição.'
+                : authMode === 'redefinir'
+                  ? 'Escolha uma senha nova para sua conta.'
+                  : 'Entre com o e-mail e a senha da sua conta.'}
+          </p>
           <form onSubmit={handleAuth}>
             {authMode === 'cadastro' && (
               <div className="field">
@@ -1007,18 +1143,20 @@ export default function App() {
                 />
               </div>
             )}
-            <div className="field">
-              <label htmlFor="auth-email">E-mail</label>
-              <input
-                id="auth-email"
-                type="email"
-                required
-                value={authForm.email}
-                onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })}
-                placeholder="voce@email.com"
-                autoComplete="email"
-              />
-            </div>
+            {authMode !== 'redefinir' && (
+              <div className="field">
+                <label htmlFor="auth-email">E-mail</label>
+                <input
+                  id="auth-email"
+                  type="email"
+                  required
+                  value={authForm.email}
+                  onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })}
+                  placeholder="voce@email.com"
+                  autoComplete="email"
+                />
+              </div>
+            )}
             {authMode === 'cadastro' && (
               <div className="field">
                 <label htmlFor="auth-whatsapp">WhatsApp</label>
@@ -1034,48 +1172,128 @@ export default function App() {
                 />
               </div>
             )}
-            <div className="field">
-              <label htmlFor="auth-password">Senha</label>
-              <input
-                id="auth-password"
-                type="password"
-                required
-                minLength={12}
-                maxLength={128}
-                value={authForm.password}
-                onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
-                autoComplete={authMode === 'cadastro' ? 'new-password' : 'current-password'}
-              />
-              {authMode === 'cadastro' && <span className="muted small">Use pelo menos 12 caracteres.</span>}
-            </div>
+            {(authMode === 'login' || authMode === 'cadastro') && (
+              <div className="field">
+                <label htmlFor="auth-password">Senha</label>
+                <input
+                  id="auth-password"
+                  type="password"
+                  required
+                  minLength={12}
+                  maxLength={128}
+                  value={authForm.password}
+                  onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
+                  autoComplete={authMode === 'cadastro' ? 'new-password' : 'current-password'}
+                />
+                {authMode === 'cadastro' && <span className="muted small">Use pelo menos 12 caracteres.</span>}
+              </div>
+            )}
+            {authMode === 'redefinir' && (
+              <>
+                <div className="field">
+                  <label htmlFor="reset-password">Nova senha</label>
+                  <input
+                    id="reset-password"
+                    type="password"
+                    required
+                    minLength={12}
+                    maxLength={128}
+                    value={resetPasswordForm.password}
+                    onChange={(e) => setResetPasswordForm({ ...resetPasswordForm, password: e.target.value })}
+                    autoComplete="new-password"
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="reset-password-confirm">Confirmar nova senha</label>
+                  <input
+                    id="reset-password-confirm"
+                    type="password"
+                    required
+                    minLength={12}
+                    maxLength={128}
+                    value={resetPasswordForm.confirm}
+                    onChange={(e) => setResetPasswordForm({ ...resetPasswordForm, confirm: e.target.value })}
+                    autoComplete="new-password"
+                  />
+                </div>
+              </>
+            )}
             {authError && <p className="error" role="alert">{authError}</p>}
             <button className="btn btn-block" type="submit" disabled={authLoading}>
-              {authLoading ? 'Aguarde…' : authMode === 'cadastro' ? 'Criar conta' : 'Entrar'}
+              {authLoading
+                ? 'Aguarde…'
+                : authMode === 'cadastro'
+                  ? 'Criar conta'
+                  : authMode === 'recuperar'
+                    ? 'Enviar link'
+                    : authMode === 'redefinir'
+                      ? 'Salvar nova senha'
+                      : 'Entrar'}
             </button>
           </form>
+          {authStatus &&           <p className="success" role="status">{authStatus}</p>}
+          {authMode === 'login' && (
+            <p>
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={() => {
+                  setAuthMode('recuperar');
+                  setAuthError('');
+                  setAuthStatus('');
+                }}
+              >
+                Esqueci minha senha
+              </button>
+            </p>
+          )}
           {authMode === 'login' && GOOGLE_CLIENT_ID && (
             <div className="google-login">
               <p className="muted small">ou continue com</p>
               <div ref={googleButtonRef} className="google-login-button" />
             </div>
           )}
-          <p>
-            {authMode === 'cadastro' ? 'Já tem conta? ' : 'Ainda não tem conta? '}
-            <button
-              type="button"
-              className="btn ghost"
-              onClick={() => {
-                setAuthMode(authMode === 'cadastro' ? 'login' : 'cadastro');
-                setAuthError('');
-              }}
-            >
-              {authMode === 'cadastro' ? 'Entrar' : 'Criar conta'}
-            </button>
-          </p>
-          <p className="muted small">Só quer testar? O modo Demonstração permite criar até {DEMO_BUDGET_LIMIT} orçamentos, sem cadastro.</p>
-          <button type="button" className="btn secondary btn-block" onClick={handleDemo} disabled={authLoading}>
-            Entrar no modo Demonstração
-          </button>
+          {(authMode === 'login' || authMode === 'cadastro') && (
+            <>
+              <p>
+                {authMode === 'cadastro' ? 'Já tem conta? ' : 'Ainda não tem conta? '}
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={() => {
+                    setAuthMode(authMode === 'cadastro' ? 'login' : 'cadastro');
+                    setAuthError('');
+                    setAuthStatus('');
+                  }}
+                >
+                  {authMode === 'cadastro' ? 'Entrar' : 'Criar conta'}
+                </button>
+              </p>
+              {authMode === 'login' && (
+                <>
+                  <p className="muted small">Só quer testar? O modo Demonstração permite criar até {DEMO_BUDGET_LIMIT} orçamentos, sem cadastro.</p>
+                  <button type="button" className="btn secondary btn-block" onClick={handleDemo} disabled={authLoading}>
+                    Entrar no modo Demonstração
+                  </button>
+                </>
+              )}
+            </>
+          )}
+          {(authMode === 'recuperar' || authMode === 'redefinir') && (
+            <p>
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={() => {
+                  setAuthMode('login');
+                  setAuthError('');
+                  setAuthStatus('');
+                }}
+              >
+                Voltar para entrar
+              </button>
+            </p>
+          )}
         </main>
       </div>
     );
@@ -1092,6 +1310,7 @@ export default function App() {
           <button type="button" className="btn ghost" onClick={handleLogout}>Sair</button>
         </div>
       </header>
+      {logoutError && <p className="error" role="alert">{logoutError}</p>}
 
       {(user.needsPassword || passwordMessage.startsWith('Senha definida.')) && (
         <section className="card password-setup" aria-labelledby="password-setup-title">
@@ -1965,6 +2184,29 @@ export default function App() {
               {budgetDetail.budget.deadlineDays && <p>Prazo: {budgetDetail.budget.deadlineDays} dias</p>}
               <p className="notice">{AVISO_ESTRUTURAL}</p>
 
+              <div className="logo-upload">
+                <div className="field">
+                  <label htmlFor="budget-professional-logo">Logo do profissional (PNG ou JPG)</label>
+                  <input
+                    id="budget-professional-logo"
+                    type="file"
+                    accept="image/png,image/jpeg"
+                    onChange={handleProfessionalLogoUpload}
+                  />
+                </div>
+                {professionalLogo.ownerId === user?.id && professionalLogo.dataUrl && (
+                  <div className="logo-preview">
+                    <img src={professionalLogo.dataUrl} alt="Prévia da logo do profissional" />
+                    <button type="button" className="btn ghost" onClick={removeProfessionalLogo}>Remover logo</button>
+                  </div>
+                )}
+                {logoNotice.text && (
+                  <p className={logoNotice.kind === 'error' ? 'error small' : 'muted small'} role={logoNotice.kind === 'error' ? 'alert' : 'status'}>
+                    {logoNotice.text}
+                  </p>
+                )}
+              </div>
+
               <h3>Enviar por WhatsApp</h3>
               <div className="radio-row" role="radiogroup" aria-label="Enviar para">
                 <label><input type="radio" name="wa-target" checked={waTarget === 'cliente'} onChange={() => setWaTarget('cliente')} /> Só o cliente{budgetDetail.budget.clientPhone ? ` (${budgetDetail.budget.clientPhone})` : ' — sem WhatsApp cadastrado'}</label>
@@ -1977,9 +2219,11 @@ export default function App() {
               </div>
               <div className="row">
                 <button type="button" className="btn" onClick={openWhatsApp}>Abrir WhatsApp</button>
+                <button type="button" className="btn secondary" onClick={handleDownloadBudgetPdf}>Baixar PDF</button>
                 <button type="button" className="btn secondary" onClick={() => handleBudgetStatus('enviado')}>Marcar como enviado</button>
                 <button type="button" className="btn ghost" onClick={() => handleBudgetStatus('aprovado')}>Marcar como aprovado</button>
               </div>
+              {pdfNotice && <p className="error small" role="alert">{pdfNotice}</p>}
               {waSentNote && (
                 <p className={waSentNoteKind === 'error' ? 'error' : 'muted'} role={waSentNoteKind === 'error' ? 'alert' : 'status'}>
                   {waSentNote}
