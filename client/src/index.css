@@ -321,6 +321,15 @@ button { cursor: pointer; }
 .admin-record-list { min-width: 0; }
 .admin-record { overflow-wrap: anywhere; }
 .admin-record h3 { min-width: 0; margin: 0; font-size: 1rem; }
+.admin-user-heading { margin-top: 12px; }
+.admin-user-form {
+  margin: 12px 0 20px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+}
+.admin-user-form h3 { margin-top: 0; }
 .admin-budget-detail { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border); }
 .admin-budget-item { gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 0.88rem; }
 .admin-budget-item span { min-width: 0; overflow-wrap: anywhere; }

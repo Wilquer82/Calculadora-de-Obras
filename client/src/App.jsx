@@ -26,13 +26,16 @@ import {
   ShieldCheck,
   TreePine,
   Toilet,
+  Users,
   Wrench,
   Zap,
 } from 'lucide-react';
 import { CALCULATORS, CALCULATOR_GROUPS, formatBR, parseNumber, clampLoss } from './calculations.js';
 import {
   createBudget,
+  createAdminUser,
   createObra,
+  deleteAdminUser,
   deleteBudget,
   demo,
   getBudget,
@@ -47,7 +50,10 @@ import {
   logout,
   me,
   register,
+  resetAdminUserPassword,
   setPassword,
+  updateAdminUser,
+  updateAdminUserStatus,
   updateBudget,
 } from './api.js';
 
@@ -268,7 +274,7 @@ export default function App() {
   const [obrasLoading, setObrasLoading] = useState(true);
   const [obrasError, setObrasError] = useState('');
   const obrasRequestId = useRef(0);
-  const [obraForm, setObraForm] = useState({ name: '', address: '', clientName: '', clientPhone: '', proName: '', proPhone: '', notes: '' });
+  const [obraForm, setObraForm] = useState({ name: '', address: '', clientName: '', clientAddress: '', clientPhone: '', proName: '', proPhone: '', notes: '' });
   const [obraMsg, setObraMsg] = useState('');
   const [obraMsgKind, setObraMsgKind] = useState('status');
   const [creatingObra, setCreatingObra] = useState(false);
@@ -303,6 +309,11 @@ export default function App() {
   const [adminBudgetDetailLoading, setAdminBudgetDetailLoading] = useState(false);
   const [adminBudgetDetailError, setAdminBudgetDetailError] = useState('');
   const [adminRefreshKey, setAdminRefreshKey] = useState(0);
+  const [adminUserForm, setAdminUserForm] = useState(null);
+  const [adminUserFormError, setAdminUserFormError] = useState('');
+  const [adminUserMessage, setAdminUserMessage] = useState('');
+  const [adminUserActionId, setAdminUserActionId] = useState('');
+  const [adminUserSubmitting, setAdminUserSubmitting] = useState(false);
   const adminDetailRequestId = useRef(0);
 
   async function handleSetPassword(e) {
@@ -456,7 +467,7 @@ export default function App() {
   }, [checkingAuth, user, authMode]);
 
   useEffect(() => {
-    if (!user) return undefined;
+    if (!user || user.isAdmin) return undefined;
     refreshObras();
     refreshBudgets();
     return () => {
@@ -554,6 +565,86 @@ export default function App() {
   const demoUsed = demoLimit ? demoLimit.used : isDemo ? budgets.length : 0;
   const demoLimitReached = isDemo && demoUsed >= DEMO_BUDGET_LIMIT;
   const adminRecords = adminListData?.[adminSection] || [];
+
+  function openAdminUserForm(mode, record = null) {
+    setAdminUserForm({
+      mode,
+      userId: record?._id || '',
+      userName: record?.name || '',
+      name: record?.name || '',
+      email: record?.email || '',
+      whatsapp: record?.whatsapp || '',
+      password: '',
+      passwordConfirm: '',
+    });
+    setAdminUserFormError('');
+    setAdminUserMessage('');
+  }
+
+  async function handleAdminUserSubmit(event) {
+    event.preventDefault();
+    if (!adminUserForm || adminUserSubmitting) return;
+    setAdminUserFormError('');
+    setAdminUserMessage('');
+
+    if (adminUserForm.mode !== 'edit') {
+      if (adminUserForm.password !== adminUserForm.passwordConfirm) {
+        setAdminUserFormError('As senhas não conferem.');
+        return;
+      }
+      if (adminUserForm.password.length < 12 || adminUserForm.password.length > 128) {
+        setAdminUserFormError('A senha deve ter entre 12 e 128 caracteres.');
+        return;
+      }
+    }
+
+    setAdminUserSubmitting(true);
+    try {
+      if (adminUserForm.mode === 'create') {
+        await createAdminUser({
+          name: adminUserForm.name,
+          email: adminUserForm.email,
+          whatsapp: adminUserForm.whatsapp,
+          password: adminUserForm.password,
+        });
+        setAdminUserMessage('Cadastro criado. Compartilhe a senha inicial com a pessoa por um canal seguro.');
+      } else if (adminUserForm.mode === 'edit') {
+        await updateAdminUser(adminUserForm.userId, {
+          name: adminUserForm.name,
+          email: adminUserForm.email,
+          whatsapp: adminUserForm.whatsapp,
+        });
+        setAdminUserMessage('Cadastro atualizado.');
+      } else {
+        await resetAdminUserPassword(adminUserForm.userId, adminUserForm.password);
+        setAdminUserMessage('Senha redefinida. As sessões anteriores foram encerradas.');
+      }
+      setAdminUserForm(null);
+      setAdminRefreshKey((key) => key + 1);
+    } catch (error) {
+      setAdminUserFormError(error.message || 'Não foi possível salvar as alterações da conta.');
+    } finally {
+      setAdminUserSubmitting(false);
+    }
+  }
+
+  async function handleAdminUserStatus(record) {
+    const isActive = record.isActive === false;
+    if (!isActive && !window.confirm(`Desativar o acesso de ${record.name}? Obras e orçamentos históricos serão preservados.`)) return;
+    setAdminUserActionId(record._id);
+    setAdminUserFormError('');
+    setAdminUserMessage('');
+    try {
+      if (isActive) await updateAdminUserStatus(record._id, true);
+      else await deleteAdminUser(record._id);
+      setAdminUserMessage(isActive ? 'Acesso reativado.' : 'Acesso desativado; obras e orçamentos históricos foram preservados.');
+      setAdminRefreshKey((key) => key + 1);
+    } catch (error) {
+      setAdminUserFormError(error.message || 'Não foi possível alterar o acesso da conta.');
+    } finally {
+      setAdminUserActionId('');
+    }
+  }
 
   function toggleGroup(group) {
     setExpandedGroups((prev) => (prev[group] ? {} : { [group]: true }));
@@ -729,7 +820,7 @@ export default function App() {
       const obra = await createObra(obraForm);
       setObras((prev) => [obra, ...prev]);
       setObrasError('');
-      setObraForm({ name: '', address: '', clientName: '', clientPhone: '', proName: '', proPhone: '', notes: '' });
+      setObraForm({ name: '', address: '', clientName: '', clientAddress: '', clientPhone: '', proName: '', proPhone: '', notes: '' });
       showObraMessage('Obra criada.');
     } catch (err) {
       showObraMessage(err.message || 'Não foi possível criar a obra.', 'error');
@@ -1055,19 +1146,22 @@ export default function App() {
       )}
 
       <nav className="tabs" aria-label="Abas principais">
-        <button type="button" className={tab === 'calculadoras' ? 'active' : ''} onClick={() => setTab('calculadoras')} aria-current={tab === 'calculadoras' ? 'page' : undefined}>
-          <Calculator className="icon" strokeWidth={1.8} aria-hidden="true" /><span>Calcular</span>
-        </button>
-        <button type="button" className={tab === 'obras' ? 'active' : ''} onClick={() => setTab('obras')} aria-current={tab === 'obras' ? 'page' : undefined}>
-          <Building2 className="icon" strokeWidth={1.8} aria-hidden="true" /><span>Obras{obras.length ? ` (${obras.length})` : ''}</span>
-        </button>
-        <button type="button" className={tab === 'orcamentos' ? 'active' : ''} onClick={() => setTab('orcamentos')} aria-current={tab === 'orcamentos' ? 'page' : undefined}>
-          <ClipboardList className="icon" strokeWidth={1.8} aria-hidden="true" /><span>Orçamentos{budgets.length ? ` (${budgets.length})` : ''}</span>
-        </button>
-        {user.isAdmin && (
+        {user.isAdmin ? (
           <button type="button" className={tab === 'admin' ? 'active' : ''} onClick={() => setTab('admin')} aria-current={tab === 'admin' ? 'page' : undefined}>
             <ShieldCheck className="icon" strokeWidth={1.8} aria-hidden="true" /><span>Admin</span>
           </button>
+        ) : (
+          <>
+            <button type="button" className={tab === 'calculadoras' ? 'active' : ''} onClick={() => setTab('calculadoras')} aria-current={tab === 'calculadoras' ? 'page' : undefined}>
+              <Calculator className="icon" strokeWidth={1.8} aria-hidden="true" /><span>Calcular</span>
+            </button>
+            <button type="button" className={tab === 'obras' ? 'active' : ''} onClick={() => setTab('obras')} aria-current={tab === 'obras' ? 'page' : undefined}>
+              <Building2 className="icon" strokeWidth={1.8} aria-hidden="true" /><span>Obras{obras.length ? ` (${obras.length})` : ''}</span>
+            </button>
+            <button type="button" className={tab === 'orcamentos' ? 'active' : ''} onClick={() => setTab('orcamentos')} aria-current={tab === 'orcamentos' ? 'page' : undefined}>
+              <ClipboardList className="icon" strokeWidth={1.8} aria-hidden="true" /><span>Orçamentos{budgets.length ? ` (${budgets.length})` : ''}</span>
+            </button>
+          </>
         )}
       </nav>
 
@@ -1078,7 +1172,7 @@ export default function App() {
               <div>
                 <p className="eyebrow">Visão geral</p>
                 <h2>Painel administrativo</h2>
-                <p className="muted small">Acesso global somente para leitura. As contagens incluem contas e registros de demonstração.</p>
+                <p className="muted small">Gerencie contas cadastradas e consulte métricas, obras e orçamentos. Este perfil não cria nem altera registros operacionais.</p>
               </div>
               <button type="button" className="btn ghost" onClick={() => setAdminRefreshKey((key) => key + 1)}>
                 Atualizar
@@ -1123,10 +1217,10 @@ export default function App() {
           </section>
 
           <section className="card">
-            <h2>Cadastros e registros</h2>
+            <h2>Logins, obras e orçamentos</h2>
             <div className="admin-section-tabs" role="group" aria-label="Tipo de registro administrativo">
               {[
-                ['users', 'Cadastros', Users],
+                ['users', 'Logins', Users],
                 ['obras', 'Obras', Building2],
                 ['budgets', 'Orçamentos', ClipboardList],
               ].map(([section, label, Icon]) => (
@@ -1137,6 +1231,9 @@ export default function App() {
                   onClick={() => {
                     setAdminSection(section);
                     setAdminPage(1);
+                    setAdminUserForm(null);
+                    setAdminUserFormError('');
+                    setAdminUserMessage('');
                     setAdminBudgetDetailId('');
                     setAdminBudgetDetail(null);
                     setAdminBudgetDetailError('');
@@ -1148,6 +1245,117 @@ export default function App() {
                 </button>
               ))}
             </div>
+
+            {adminSection === 'users' && (
+              <>
+                <div className="row-between admin-user-heading">
+                  <p className="muted small">Contas de demonstração e perfis Admin não podem ser alterados aqui.</p>
+                  <button type="button" className="btn" onClick={() => openAdminUserForm('create')}>
+                    Novo cadastro
+                  </button>
+                </div>
+                {adminUserMessage && <p className="success" role="status">{adminUserMessage}</p>}
+                {adminUserFormError && <p className="error" role="alert">{adminUserFormError}</p>}
+                {adminUserForm && (
+                  <form className="admin-user-form" onSubmit={handleAdminUserSubmit} aria-busy={adminUserSubmitting}>
+                    <h3>
+                      {adminUserForm.mode === 'create'
+                        ? 'Novo cadastro'
+                        : adminUserForm.mode === 'edit'
+                          ? `Editar cadastro: ${adminUserForm.userName}`
+                          : `Redefinir senha: ${adminUserForm.userName}`}
+                    </h3>
+                    {adminUserForm.mode !== 'password' && (
+                      <>
+                        <div className="grid2">
+                          <div className="field">
+                            <label htmlFor="admin-user-name">Nome</label>
+                            <input
+                              id="admin-user-name"
+                              autoComplete="name"
+                              maxLength={100}
+                              required
+                              value={adminUserForm.name}
+                              onChange={(event) => setAdminUserForm({ ...adminUserForm, name: event.target.value })}
+                            />
+                          </div>
+                          <div className="field">
+                            <label htmlFor="admin-user-email">E-mail</label>
+                            <input
+                              id="admin-user-email"
+                              type="email"
+                              autoComplete="email"
+                              maxLength={254}
+                              required
+                              value={adminUserForm.email}
+                              onChange={(event) => setAdminUserForm({ ...adminUserForm, email: event.target.value })}
+                            />
+                          </div>
+                        </div>
+                        <div className="field">
+                          <label htmlFor="admin-user-whatsapp">WhatsApp</label>
+                          <input
+                            id="admin-user-whatsapp"
+                            type="tel"
+                            autoComplete="tel"
+                            inputMode="tel"
+                            required
+                            value={adminUserForm.whatsapp}
+                            onChange={(event) => setAdminUserForm({ ...adminUserForm, whatsapp: event.target.value })}
+                          />
+                        </div>
+                      </>
+                    )}
+                    {adminUserForm.mode !== 'edit' && (
+                      <div className="grid2">
+                        <div className="field">
+                          <label htmlFor="admin-user-password">Senha</label>
+                          <input
+                            id="admin-user-password"
+                            type="password"
+                            autoComplete="new-password"
+                            minLength={12}
+                            maxLength={128}
+                            required
+                            value={adminUserForm.password}
+                            aria-describedby="admin-user-password-hint"
+                            onChange={(event) => setAdminUserForm({ ...adminUserForm, password: event.target.value })}
+                          />
+                          <p id="admin-user-password-hint" className="hint">Use de 12 a 128 caracteres. A senha não será exibida novamente.</p>
+                        </div>
+                        <div className="field">
+                          <label htmlFor="admin-user-password-confirm">Confirmar senha</label>
+                          <input
+                            id="admin-user-password-confirm"
+                            type="password"
+                            autoComplete="new-password"
+                            minLength={12}
+                            maxLength={128}
+                            required
+                            value={adminUserForm.passwordConfirm}
+                            onChange={(event) => setAdminUserForm({ ...adminUserForm, passwordConfirm: event.target.value })}
+                          />
+                        </div>
+                      </div>
+                    )}
+                    <div className="row">
+                      <button type="submit" className="btn" disabled={adminUserSubmitting}>
+                        {adminUserSubmitting
+                          ? 'Salvando…'
+                          : adminUserForm.mode === 'create'
+                            ? 'Criar cadastro'
+                            : adminUserForm.mode === 'edit'
+                              ? 'Salvar cadastro'
+                              : 'Redefinir senha'}
+                      </button>
+                      <button type="button" className="btn ghost" onClick={() => setAdminUserForm(null)} disabled={adminUserSubmitting}>
+                        Cancelar
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </>
+            )}
 
             {adminListError && (
               <div className="notice" role="alert">
@@ -1164,10 +1372,43 @@ export default function App() {
                     <article className="list-item admin-record" key={record._id}>
                       <div className="row-between">
                         <h3>{record.name}</h3>
-                        <span className="badge">{record.isDemo ? 'Demonstração' : record.role === 'admin' ? 'Administrador' : 'Conta'}</span>
+                        <div className="row">
+                          <span className="badge">{record.isDemo ? 'Demonstração' : record.role === 'admin' ? 'Administrador' : 'Conta'}</span>
+                          {record.isActive === false && <span className="badge">Acesso desativado</span>}
+                        </div>
                       </div>
                       <p className="muted small">{record.email}{record.whatsapp ? ` · WhatsApp: ${record.whatsapp}` : ''}</p>
                       <p className="muted small">Cadastro em {formatDate(record.createdAt)}</p>
+                      {!record.isDemo && record.role !== 'admin' && String(record._id) !== String(user?.id) && (
+                        <div className="row">
+                          <button
+                            type="button"
+                            className="btn ghost"
+                            onClick={() => openAdminUserForm('edit', record)}
+                          >
+                            Editar cadastro
+                          </button>
+                          <button
+                            type="button"
+                            className="btn ghost"
+                            onClick={() => openAdminUserForm('password', record)}
+                          >
+                            Redefinir senha
+                          </button>
+                          <button
+                            type="button"
+                            className="btn ghost"
+                            disabled={adminUserActionId === record._id}
+                            onClick={() => handleAdminUserStatus(record)}
+                          >
+                            {adminUserActionId === record._id
+                              ? 'Atualizando…'
+                              : record.isActive === false
+                                ? 'Reativar acesso'
+                                : 'Excluir cadastro'}
+                          </button>
+                        </div>
+                      )}
                     </article>
                   ))}
                   {adminSection === 'obras' && adminRecords.map((record) => (
@@ -1178,7 +1419,7 @@ export default function App() {
                       </div>
                       <p className="muted small">Conta: {record.userId?.name || 'Indisponível'} · {record.userId?.email || 'sem e-mail'}</p>
                       <p className="muted small">
-                        {record.clientName ? `Cliente: ${record.clientName} · ` : ''}{record.address ? `${record.address} · ` : ''}{record.status || 'ativa'} · {formatDate(record.createdAt)}
+                        {record.clientName ? `Cliente: ${record.clientName} · ` : ''}{record.clientAddress ? `Endereço do cliente: ${record.clientAddress} · ` : ''}{record.address ? `Endereço da obra: ${record.address} · ` : ''}{record.status || 'ativa'} · {formatDate(record.createdAt)}
                       </p>
                     </article>
                   ))}
@@ -1434,12 +1675,16 @@ export default function App() {
                   <input id="obra-name" required value={obraForm.name} onChange={(e) => setObraForm({ ...obraForm, name: e.target.value })} placeholder="Ex.: Casa da Rua das Flores" />
                 </div>
                 <div className="field">
-                  <label htmlFor="obra-address">Endereço</label>
-                  <input id="obra-address" value={obraForm.address} onChange={(e) => setObraForm({ ...obraForm, address: e.target.value })} />
+                  <label htmlFor="obra-address">Endereço da obra</label>
+                  <input id="obra-address" autoComplete="street-address" value={obraForm.address} onChange={(e) => setObraForm({ ...obraForm, address: e.target.value })} placeholder="Rua, número, bairro e cidade" />
                 </div>
                 <div className="field">
                   <label htmlFor="obra-client">Cliente — nome</label>
                   <input id="obra-client" value={obraForm.clientName} onChange={(e) => setObraForm({ ...obraForm, clientName: e.target.value })} />
+                </div>
+                <div className="field">
+                  <label htmlFor="obra-client-address">Cliente — endereço</label>
+                  <input id="obra-client-address" autoComplete="street-address" value={obraForm.clientAddress} onChange={(e) => setObraForm({ ...obraForm, clientAddress: e.target.value })} placeholder="Rua, número, bairro e cidade" />
                 </div>
                 <div className="field">
                   <label htmlFor="obra-client-phone">Cliente — WhatsApp</label>
@@ -1483,7 +1728,7 @@ export default function App() {
               <article className="list-item" key={obra._id}>
                 <h4>{obra.name}</h4>
                 <p className="muted small">
-                  {obra.address ? `${obra.address} · ` : ''}{obra.clientName ? `Cliente: ${obra.clientName} ` : ''}{obra.status ? `· ${obra.status}` : ''}
+                  {obra.address ? `Endereço da obra: ${obra.address} · ` : ''}{obra.clientName ? `Cliente: ${obra.clientName}` : ''}{obra.clientAddress ? ` · Endereço do cliente: ${obra.clientAddress}` : ''}{obra.status ? ` · ${obra.status}` : ''}
                 </p>
                 <div className="row">
                   <button type="button" className="btn ghost" onClick={() => { setDraft({ ...EMPTY_DRAFT, obraId: obra._id, clientName: obra.clientName || '', clientPhone: obra.clientPhone || '', proName: obra.proName || '', proPhone: obra.proPhone || '' }); setTab('orcamentos'); }}>

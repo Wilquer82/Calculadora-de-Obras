@@ -66,8 +66,8 @@ async function verifyPassword(password, storedHash) {
   return timingSafeEqual(expected, actual);
 }
 
-const signToken = (userId) =>
-  jwt.sign({ userId: String(userId) }, SESSION_SECRET, { expiresIn: '30d' });
+const signToken = (userId, tokenVersion = 0) =>
+  jwt.sign({ userId: String(userId), tokenVersion }, SESSION_SECRET, { expiresIn: '30d' });
 
 const publicUser = (user) => ({
   id: user._id,
@@ -91,6 +91,8 @@ const userSchema = new mongoose.Schema(
     passwordHash: { type: String, default: null },
     googleId: { type: String, default: null },
     isDemo: { type: Boolean, default: false },
+    isActive: { type: Boolean, default: true },
+    tokenVersion: { type: Number, default: 0 },
     role: { type: String, enum: ['user', 'admin'], default: 'user' },
   },
   { timestamps: true }
@@ -106,6 +108,7 @@ const obraSchema = new mongoose.Schema(
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     name: { type: String, required: true, trim: true },
     clientName: { type: String, trim: true },
+    clientAddress: { type: String, trim: true },
     clientPhone: { type: String, trim: true },
     proName: { type: String, trim: true },
     proPhone: { type: String, trim: true },
@@ -170,13 +173,28 @@ function auth(req, res, next) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
   if (!token) return res.status(401).json({ error: 'Token não informado.' });
+  let payload;
   try {
-    const payload = jwt.verify(token, SESSION_SECRET);
-    req.userId = payload.userId;
-    return next();
+    payload = jwt.verify(token, SESSION_SECRET);
   } catch (err) {
     return res.status(401).json({ error: 'Token inválido ou expirado.' });
   }
+  if (!payload.userId || !mongoose.isValidObjectId(payload.userId)) {
+    return res.status(401).json({ error: 'Token inválido ou expirado.' });
+  }
+  User.findById(payload.userId)
+    .select('isActive tokenVersion')
+    .then((user) => {
+      if (!user || user.isActive === false) {
+        return res.status(401).json({ error: 'Conta desativada ou não encontrada.' });
+      }
+      if ((payload.tokenVersion ?? 0) !== (user.tokenVersion ?? 0)) {
+        return res.status(401).json({ error: 'Sessão encerrada. Entre novamente.' });
+      }
+      req.userId = String(user._id);
+      return next();
+    })
+    .catch(next);
 }
 
 function requireAdmin(req, res, next) {
@@ -186,6 +204,21 @@ function requireAdmin(req, res, next) {
       .then((user) => {
         if (!user || user.isDemo) return res.status(401).json({ error: 'Conta não encontrada.' });
         if (user.role !== 'admin') return res.status(403).json({ error: 'Acesso restrito ao administrador.' });
+        return next();
+      })
+      .catch(next);
+  });
+}
+
+function requireOperationalUser(req, res, next) {
+  auth(req, res, () => {
+    User.findById(req.userId)
+      .select('role isDemo')
+      .then((user) => {
+        if (!user) return res.status(401).json({ error: 'Conta não encontrada.' });
+        if (user.role === 'admin') {
+          return res.status(403).json({ error: 'A conta Administradora pode apenas consultar o painel de gestão.' });
+        }
         return next();
       })
       .catch(next);
@@ -209,6 +242,60 @@ function parseAdminPagination(req, res) {
 
 function adminPagination(total, { page, limit }) {
   return { total, page, limit, pages: Math.ceil(total / limit) };
+}
+
+function validateManagedAccount(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { error: 'Informe os dados do cadastro.' };
+  }
+  const { name, email, whatsapp } = body;
+  const cleanName = typeof name === 'string' ? name.trim() : '';
+  const cleanEmail = normalizeEmail(email);
+  const cleanWhatsapp = normalizeWhatsapp(whatsapp);
+  if (!cleanName || cleanName.length > 100) {
+    return { error: 'Informe um nome com até 100 caracteres.' };
+  }
+  if (cleanEmail.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return { error: 'Informe um e-mail válido.' };
+  }
+  if (cleanWhatsapp.length < 8 || cleanWhatsapp.length > 15) {
+    return { error: 'Informe um WhatsApp com 8 a 15 dígitos.' };
+  }
+  return { value: { name: cleanName, email: cleanEmail, whatsapp: cleanWhatsapp } };
+}
+
+function adminUserRecord(user) {
+  return {
+    _id: user._id,
+    name: user.name,
+    email: user.email,
+    whatsapp: user.whatsapp,
+    isDemo: !!user.isDemo,
+    role: user.role || 'user',
+    isActive: user.isActive !== false,
+    createdAt: user.createdAt,
+  };
+}
+
+async function findManagedUser(req, res) {
+  if (!isValidId(req.params.id)) {
+    res.status(404).json({ error: 'Cadastro não encontrado.' });
+    return null;
+  }
+  const managedUser = await User.findOne({
+    _id: req.params.id,
+    isDemo: { $ne: true },
+    role: { $ne: 'admin' },
+  });
+  if (!managedUser) {
+    res.status(404).json({ error: 'Cadastro não encontrado ou não pode ser alterado.' });
+    return null;
+  }
+  if (String(managedUser._id) === req.userId) {
+    res.status(403).json({ error: 'Não é permitido alterar a própria conta por esta tela.' });
+    return null;
+  }
+  return managedUser;
 }
 
 // ---------------------------------------------------------------------------
@@ -238,7 +325,7 @@ app.post('/api/auth/register', async (req, res, next) => {
       whatsapp: cleanWhatsapp,
       passwordHash: await hashPassword(password),
     });
-    return res.status(201).json({ token: signToken(user._id), user: publicUser(user) });
+    return res.status(201).json({ token: signToken(user._id, user.tokenVersion), user: publicUser(user) });
   } catch (err) {
     if (err && err.code === 11000) return res.status(409).json({ error: 'Já existe uma conta com esse e-mail.' });
     return next(err);
@@ -251,10 +338,10 @@ app.post('/api/auth/login', async (req, res, next) => {
     const cleanEmail = normalizeEmail(email);
     if (!cleanEmail || typeof password !== 'string' || !password) return res.status(400).json({ error: 'Informe e-mail e senha.' });
     const user = await User.findOne({ email: cleanEmail });
-    if (!user || !user.passwordHash || !(await verifyPassword(password, user.passwordHash))) {
+    if (!user || user.isActive === false || !user.passwordHash || !(await verifyPassword(password, user.passwordHash))) {
       return res.status(401).json({ error: 'E-mail ou senha incorretos.' });
     }
-    return res.json({ token: signToken(user._id), user: publicUser(user) });
+    return res.json({ token: signToken(user._id, user.tokenVersion), user: publicUser(user) });
   } catch (err) {
     return next(err);
   }
@@ -292,6 +379,9 @@ app.post('/api/auth/google', async (req, res, next) => {
 
     if (!user) {
       user = await User.findOne({ email: cleanEmail });
+      if (user?.isActive === false) {
+        return res.status(403).json({ error: 'Esta conta está desativada. Fale com o administrador.' });
+      }
       if (user?.isDemo) {
         return res.status(409).json({ error: 'Não é possível vincular uma conta Google ao modo Demonstração.' });
       }
@@ -313,13 +403,19 @@ app.post('/api/auth/google', async (req, res, next) => {
       }
     }
 
-    return res.status(created ? 201 : 200).json({ token: signToken(user._id), user: publicUser(user) });
+    if (user.isActive === false) {
+      return res.status(403).json({ error: 'Esta conta está desativada. Fale com o administrador.' });
+    }
+    return res.status(created ? 201 : 200).json({ token: signToken(user._id, user.tokenVersion), user: publicUser(user) });
   } catch (err) {
     if (err && err.code === 11000) {
       try {
         const user = await User.findOne({ email: normalizeEmail(payload.email) });
+        if (user?.googleId === payload.sub && user.isActive !== false) {
+          return res.json({ token: signToken(user._id, user.tokenVersion), user: publicUser(user) });
+        }
         if (user?.googleId === payload.sub) {
-          return res.json({ token: signToken(user._id), user: publicUser(user) });
+          return res.status(403).json({ error: 'Esta conta está desativada. Fale com o administrador.' });
         }
       } catch (lookupError) {
         return next(lookupError);
@@ -339,7 +435,7 @@ app.post('/api/auth/demo', async (req, res, next) => {
       whatsapp: DEMO_WHATSAPP,
       isDemo: true,
     });
-    return res.json({ token: signToken(demoUser._id), user: publicUser(demoUser) });
+    return res.json({ token: signToken(demoUser._id, demoUser.tokenVersion), user: publicUser(demoUser) });
   } catch (err) {
     return next(err);
   }
@@ -364,15 +460,19 @@ app.put('/api/auth/password', auth, async (req, res, next) => {
     if (!user) return res.status(404).json({ error: 'Usuário não encontrado.' });
     if (user.isDemo) return res.status(403).json({ error: 'Contas de demonstração não podem definir senha.' });
     user.passwordHash = await hashPassword(password);
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
     await user.save();
-    return res.json({ user: publicUser(user) });
+    return res.json({
+      token: signToken(user._id, user.tokenVersion),
+      user: publicUser(user),
+    });
   } catch (err) {
     return next(err);
   }
 });
 
 // ---------------------------------------------------------------------------
-// Administração — somente leitura e sempre validada pelo papel persistido
+// Administração — gerenciamento de contas e consulta global, validada pelo papel persistido
 // ---------------------------------------------------------------------------
 app.get('/api/admin/overview', requireAdmin, async (req, res, next) => {
   try {
@@ -403,14 +503,100 @@ app.get('/api/admin/users', requireAdmin, async (req, res, next) => {
     if (!pagination) return;
     const [users, total] = await Promise.all([
       User.find()
-        .select('name email whatsapp isDemo role createdAt')
+        .select('name email whatsapp isDemo role isActive createdAt')
         .sort({ createdAt: -1 })
         .skip(pagination.skip)
         .limit(pagination.limit)
         .lean(),
       User.countDocuments(),
     ]);
-    return res.json({ users, ...adminPagination(total, pagination) });
+    return res.json({ users: users.map(adminUserRecord), ...adminPagination(total, pagination) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.post('/api/admin/users', requireAdmin, async (req, res, next) => {
+  try {
+    const account = validateManagedAccount(req.body);
+    if (account.error) return res.status(400).json({ error: account.error });
+    const passwordError = validatePassword(req.body?.password);
+    if (passwordError) return res.status(400).json({ error: passwordError });
+    const user = await User.create({
+      ...account.value,
+      passwordHash: await hashPassword(req.body.password),
+      role: 'user',
+      isDemo: false,
+      isActive: true,
+    });
+    return res.status(201).json({ user: adminUserRecord(user) });
+  } catch (err) {
+    if (err && err.code === 11000) return res.status(409).json({ error: 'Já existe uma conta com esse e-mail.' });
+    return next(err);
+  }
+});
+
+app.put('/api/admin/users/:id', requireAdmin, async (req, res, next) => {
+  try {
+    const account = validateManagedAccount(req.body);
+    if (account.error) return res.status(400).json({ error: account.error });
+    const user = await findManagedUser(req, res);
+    if (!user) return;
+    user.name = account.value.name;
+    user.email = account.value.email;
+    user.whatsapp = account.value.whatsapp;
+    await user.save();
+    return res.json({ user: adminUserRecord(user) });
+  } catch (err) {
+    if (err && err.code === 11000) return res.status(409).json({ error: 'Já existe uma conta com esse e-mail.' });
+    return next(err);
+  }
+});
+
+app.put('/api/admin/users/:id/password', requireAdmin, async (req, res, next) => {
+  try {
+    const passwordError = validatePassword(req.body?.password);
+    if (passwordError) return res.status(400).json({ error: passwordError });
+    const user = await findManagedUser(req, res);
+    if (!user) return;
+    user.passwordHash = await hashPassword(req.body.password);
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
+    await user.save();
+    return res.json({ user: adminUserRecord(user) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.patch('/api/admin/users/:id/status', requireAdmin, async (req, res, next) => {
+  try {
+    const { isActive } = req.body || {};
+    if (typeof isActive !== 'boolean') {
+      return res.status(400).json({ error: 'Informe o estado de acesso como verdadeiro ou falso.' });
+    }
+    const user = await findManagedUser(req, res);
+    if (!user) return;
+    if ((user.isActive !== false) !== isActive) {
+      user.isActive = isActive;
+      user.tokenVersion = (user.tokenVersion || 0) + 1;
+      await user.save();
+    }
+    return res.json({ user: adminUserRecord(user) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.delete('/api/admin/users/:id', requireAdmin, async (req, res, next) => {
+  try {
+    const user = await findManagedUser(req, res);
+    if (!user) return;
+    if (user.isActive !== false) {
+      user.isActive = false;
+      user.tokenVersion = (user.tokenVersion || 0) + 1;
+      await user.save();
+    }
+    return res.json({ user: adminUserRecord(user) });
   } catch (err) {
     return next(err);
   }
@@ -486,14 +672,15 @@ app.get('/api/obras', auth, async (req, res, next) => {
   }
 });
 
-app.post('/api/obras', auth, async (req, res, next) => {
+app.post('/api/obras', requireOperationalUser, async (req, res, next) => {
   try {
-    const { name, clientName, clientPhone, proName, proPhone, address, notes, status } = req.body || {};
+    const { name, clientName, clientAddress, clientPhone, proName, proPhone, address, notes, status } = req.body || {};
     if (!name) return res.status(400).json({ error: 'Informe o nome da obra.' });
     const obra = await Obra.create({
       userId: req.userId,
       name,
       clientName,
+      clientAddress,
       clientPhone: clientPhone ? normalizeWhatsapp(clientPhone) : clientPhone,
       proName,
       proPhone: proPhone ? normalizeWhatsapp(proPhone) : proPhone,
@@ -518,7 +705,7 @@ app.get('/api/obras/:id', auth, async (req, res, next) => {
   }
 });
 
-app.put('/api/obras/:id', auth, async (req, res, next) => {
+app.put('/api/obras/:id', requireOperationalUser, async (req, res, next) => {
   try {
     if (!isValidId(req.params.id)) return res.status(404).json({ error: 'Obra não encontrada.' });
     const update = { ...req.body };
@@ -538,7 +725,7 @@ app.put('/api/obras/:id', auth, async (req, res, next) => {
   }
 });
 
-app.delete('/api/obras/:id', auth, async (req, res, next) => {
+app.delete('/api/obras/:id', requireOperationalUser, async (req, res, next) => {
   let session;
   try {
     if (!isValidId(req.params.id)) return res.status(404).json({ error: 'Obra não encontrada.' });
@@ -584,7 +771,7 @@ app.get('/api/budgets', auth, async (req, res, next) => {
   }
 });
 
-app.post('/api/budgets', auth, async (req, res, next) => {
+app.post('/api/budgets', requireOperationalUser, async (req, res, next) => {
   let session;
   try {
     const body = req.body || {};
@@ -703,7 +890,7 @@ app.get('/api/budgets/:id', auth, async (req, res, next) => {
   }
 });
 
-app.put('/api/budgets/:id', auth, async (req, res, next) => {
+app.put('/api/budgets/:id', requireOperationalUser, async (req, res, next) => {
   try {
     if (!isValidId(req.params.id)) return res.status(404).json({ error: 'Orçamento não encontrado.' });
     const update = { ...req.body };
@@ -728,7 +915,7 @@ app.put('/api/budgets/:id', auth, async (req, res, next) => {
   }
 });
 
-app.delete('/api/budgets/:id', auth, async (req, res, next) => {
+app.delete('/api/budgets/:id', requireOperationalUser, async (req, res, next) => {
   let session;
   try {
     if (!isValidId(req.params.id)) return res.status(404).json({ error: 'Orçamento não encontrado.' });
@@ -748,7 +935,7 @@ app.delete('/api/budgets/:id', auth, async (req, res, next) => {
 });
 
 // Itens do orçamento
-app.post('/api/budgets/:id/items', auth, async (req, res, next) => {
+app.post('/api/budgets/:id/items', requireOperationalUser, async (req, res, next) => {
   try {
     if (!isValidId(req.params.id)) return res.status(404).json({ error: 'Orçamento não encontrado.' });
     const budget = await Budget.findOne({ _id: req.params.id, userId: req.userId });
@@ -776,7 +963,7 @@ app.post('/api/budgets/:id/items', auth, async (req, res, next) => {
   }
 });
 
-app.delete('/api/budgets/:id/items/:itemId', auth, async (req, res, next) => {
+app.delete('/api/budgets/:id/items/:itemId', requireOperationalUser, async (req, res, next) => {
   try {
     if (!isValidId(req.params.id) || !isValidId(req.params.itemId)) {
       return res.status(404).json({ error: 'Item não encontrado.' });
@@ -827,6 +1014,8 @@ async function start() {
     if (admin) {
       admin.role = 'admin';
       admin.passwordHash = await hashPassword(ADMIN_PASSWORD);
+      admin.tokenVersion = (admin.tokenVersion || 0) + 1;
+      admin.isActive = true;
       await admin.save();
     } else {
       admin = await User.create({
@@ -841,7 +1030,11 @@ async function start() {
   app.listen(PORT, () => console.log(`[server] Ouvindo na porta ${PORT}.`));
 }
 
-start().catch((err) => {
-  console.error('[server] Falha ao iniciar:', err);
-  process.exit(1);
-});
+if (require.main === module) {
+  start().catch((err) => {
+    console.error('[server] Falha ao iniciar:', err);
+    process.exit(1);
+  });
+}
+
+module.exports = { app, User, Obra, signToken, hashPassword, verifyPassword };

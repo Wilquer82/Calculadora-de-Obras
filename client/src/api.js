@@ -133,7 +133,10 @@ export async function loginWithGoogle(credential) {
 }
 
 export async function setPassword(password) {
-  return request('/auth/password', { method: 'PUT', body: { password } });
+  const data = await request('/auth/password', { method: 'PUT', body: { password } });
+  requireToken(data, 'alterar senha');
+  setToken(data.token);
+  return data;
 }
 
 export async function me() {
@@ -160,6 +163,37 @@ export async function listAdminRecords(collection, page = 1, limit = 20) {
 
 export async function getAdminBudget(id) {
   return request(`/admin/budgets/${encodeURIComponent(id)}`);
+}
+
+export async function createAdminUser(user) {
+  const data = await request('/admin/users', { method: 'POST', body: user });
+  return data.user;
+}
+
+export async function updateAdminUser(id, user) {
+  const data = await request(`/admin/users/${encodeURIComponent(id)}`, { method: 'PUT', body: user });
+  return data.user;
+}
+
+export async function resetAdminUserPassword(id, password) {
+  const data = await request(`/admin/users/${encodeURIComponent(id)}/password`, {
+    method: 'PUT',
+    body: { password },
+  });
+  return data.user;
+}
+
+export async function updateAdminUserStatus(id, isActive) {
+  const data = await request(`/admin/users/${encodeURIComponent(id)}/status`, {
+    method: 'PATCH',
+    body: { isActive },
+  });
+  return data.user;
+}
+
+export async function deleteAdminUser(id) {
+  const data = await request(`/admin/users/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  return data.user;
 }
 
 // Modo Demonstração: entra numa conta isolada, limitada a 15 orçamentos.
