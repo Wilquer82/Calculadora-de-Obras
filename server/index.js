@@ -7,6 +7,7 @@ const cors = require('cors');
 const app = express();
 const PORT = process.env.PORT || 5000;
 const MONGODB_URI = process.env.MONGODB_URI;
+const MONGODB_DATABASE = 'CalculoObras';
 const SESSION_SECRET = process.env.SESSION_SECRET;
 const CLIENT_URL = process.env.CLIENT_URL || 'http://localhost:5173';
 
@@ -480,8 +481,8 @@ app.use((err, req, res, next) => {
 // ---------------------------------------------------------------------------
 async function start() {
   if (MONGODB_URI) {
-    await mongoose.connect(MONGODB_URI);
-    console.log('[server] MongoDB conectado.');
+    await mongoose.connect(MONGODB_URI, { dbName: MONGODB_DATABASE });
+    console.log(`[server] MongoDB conectado ao banco ${MONGODB_DATABASE}.`);
   } else {
     console.warn('[server] Sem MONGODB_URI — subindo sem banco (rotas de dados vão falhar).');
   }

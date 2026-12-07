@@ -40,7 +40,8 @@ npm run dev
 ## Como está configurado o banco
 
 - **Banco:** MongoDB, acessado pelo back-end com **Mongoose** (`server/index.js`). Não há banco no front-end: o Static Site só faz chamadas HTTP para o back-end.
-- **Conexão:** o back-end lê a string de conexão da variável de ambiente **`MONGODB_URI`** (Render ou MongoDB Atlas). Sem ela, o servidor não conecta e nenhuma rota de login, demonstração, obra ou orçamento funciona.
+- **Conexão:** o back-end lê a string de conexão da variável de ambiente **`MONGODB_URI`** (Render ou MongoDB Atlas) e seleciona explicitamente o banco **`CalculoObras`**, mesmo que a URI não tenha o nome do banco no caminho. MongoDB cria o banco quando a aplicação grava o primeiro documento. Sem `MONGODB_URI`, o servidor não conecta e nenhuma rota de login, demonstração, obra ou orçamento funciona.
+- **Dados existentes:** apontar o app para `CalculoObras` não apaga o banco anterior; ele permanece no cluster, mas não será usado por esta versão do app. Exclua-o manualmente no Atlas somente depois de confirmar que não precisa dos dados e ter um backup.
 - **Sessão:** o login é sem senha (nome, e-mail e WhatsApp) e gera um JWT de 30 dias, assinado com **`SESSION_SECRET`**. Cada usuário só vê as suas obras, orçamentos e empreitas. O modo Demonstração usa uma conta compartilhada (`demo@calculadora-de-obra.local`, `isDemo: true`), limitada a 15 orçamentos.
 - **URLs:** o back-end lê **`CLIENT_URL`** (URL do front, usada no CORS). O front lê **`VITE_API_URL`** no momento do build (URL do back-end, **sem `/api` no final** — o código já acrescenta `/api` em cada chamada).
 
