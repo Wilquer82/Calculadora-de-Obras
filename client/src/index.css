@@ -141,6 +141,7 @@ button { cursor: pointer; }
 .grid2 { display: grid; grid-template-columns: 1fr; gap: 0 16px; }
 .layout { display: flex; flex-direction: column; gap: 16px; }
 .layout aside { min-width: 0; }
+.calculator-search { margin-bottom: 12px; }
 .layout main { min-width: 0; }
 
 .btn {
@@ -165,9 +166,10 @@ button { cursor: pointer; }
 .google-login .muted { margin: 0; }
 .google-login-button {
   display: flex;
+  align-items: center;
   justify-content: center;
   width: 100%;
-  min-height: 40px;
+  min-height: 44px;
 }
 .btn.secondary { background: var(--surface-raised); color: var(--accent); }
 .btn.ghost { border-color: var(--border); background: transparent; color: var(--text); font-weight: 600; }

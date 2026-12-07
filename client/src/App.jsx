@@ -39,6 +39,10 @@ function brl(value) {
   return `R$ ${formatBR(Number(value) || 0)}`;
 }
 
+function normalizeSearchText(value) {
+  return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
 const EMPTY_DRAFT = {
   kind: 'avulso',
   etapa: '',
@@ -56,6 +60,26 @@ const EMPTY_DRAFT = {
   notes: '',
   items: [],
 };
+
+function hasDraftContent(draft) {
+  if (draft.kind !== EMPTY_DRAFT.kind || draft.laborType !== EMPTY_DRAFT.laborType || draft.items.length > 0) {
+    return true;
+  }
+  return [
+    'etapa',
+    'title',
+    'obraId',
+    'clientName',
+    'clientPhone',
+    'proName',
+    'proPhone',
+    'laborValue',
+    'areaM2',
+    'deadlineDays',
+    'deliveryDate',
+    'notes',
+  ].some((key) => String(draft[key] ?? '').trim() !== '');
+}
 
 function defaultValues(calc) {
   const out = {};
@@ -155,36 +179,54 @@ export default function App() {
   const [legacyLogin, setLegacyLogin] = useState(false);
   const [passwordForm, setPasswordForm] = useState({ password: '', confirm: '' });
   const [passwordMessage, setPasswordMessage] = useState('');
+  const [passwordMessageKind, setPasswordMessageKind] = useState('status');
   const [passwordSaving, setPasswordSaving] = useState(false);
   const googleButtonRef = useRef(null);
 
   const [tab, setTab] = useState('calculadoras'); // calculadoras | obras | orcamentos
   const [expandedGroups, setExpandedGroups] = useState(() => ({ [CALCULATORS[0].group]: true }));
+  const [calculatorSearch, setCalculatorSearch] = useState('');
   const [selectedCalcId, setSelectedCalcId] = useState(CALCULATORS[0].id);
-  const [values, setValues] = useState(() => defaultValues(CALCULATORS[0]));
+  const [calculatorValues, setCalculatorValues] = useState(() => ({
+    [CALCULATORS[0].id]: defaultValues(CALCULATORS[0]),
+  }));
   const [lossPct, setLossPct] = useState(10);
   const [result, setResult] = useState(null);
   const [calcError, setCalcError] = useState('');
 
   const [obras, setObras] = useState([]);
+  const [obrasLoading, setObrasLoading] = useState(true);
+  const [obrasError, setObrasError] = useState('');
+  const obrasRequestId = useRef(0);
   const [obraForm, setObraForm] = useState({ name: '', address: '', clientName: '', clientPhone: '', proName: '', proPhone: '', notes: '' });
   const [obraMsg, setObraMsg] = useState('');
+  const [obraMsgKind, setObraMsgKind] = useState('status');
+  const [creatingObra, setCreatingObra] = useState(false);
+  const creatingObraRef = useRef(false);
 
   const [budgets, setBudgets] = useState([]);
+  const [budgetsLoading, setBudgetsLoading] = useState(true);
+  const [budgetsError, setBudgetsError] = useState('');
+  const budgetsRequestId = useRef(0);
   const [demoLimit, setDemoLimit] = useState(null); // { isDemo, limit, used, remaining } — só no modo Demonstração
   const [draft, setDraft] = useState(EMPTY_DRAFT);
   const [draftMsg, setDraftMsg] = useState('');
+  const [draftMsgKind, setDraftMsgKind] = useState('status');
+  const [savingDraft, setSavingDraft] = useState(false);
+  const savingDraftRef = useRef(false);
   const [selectedBudgetId, setSelectedBudgetId] = useState('');
   const [budgetDetail, setBudgetDetail] = useState(null);
   const [showClientMode, setShowClientMode] = useState(false);
   const [waTarget, setWaTarget] = useState('cliente'); // cliente | profissional | ambos
   const [waSentNote, setWaSentNote] = useState('');
+  const [waSentNoteKind, setWaSentNoteKind] = useState('status');
 
   async function handleSetPassword(e) {
     e.preventDefault();
     setPasswordMessage('');
     if (passwordForm.password !== passwordForm.confirm) {
       setPasswordMessage('As senhas não conferem.');
+      setPasswordMessageKind('error');
       return;
     }
     setPasswordSaving(true);
@@ -193,8 +235,10 @@ export default function App() {
       setUser((current) => ({ ...current, ...data.user }));
       setPasswordForm({ password: '', confirm: '' });
       setPasswordMessage('Senha definida. Nas próximas entradas, use seu e-mail e senha.');
+      setPasswordMessageKind('status');
     } catch (err) {
       setPasswordMessage(err.message || 'Não foi possível definir a senha.');
+      setPasswordMessageKind('error');
     } finally {
       setPasswordSaving(false);
     }
@@ -204,6 +248,23 @@ export default function App() {
     () => CALCULATORS.find((c) => c.id === selectedCalcId) || CALCULATORS[0],
     [selectedCalcId],
   );
+  const values = calculatorValues[selectedCalcId] || defaultValues(selectedCalc);
+  const searchTerm = normalizeSearchText(calculatorSearch.trim());
+
+  function showDraftMessage(message, kind = 'status') {
+    setDraftMsg(message);
+    setDraftMsgKind(kind);
+  }
+
+  function showObraMessage(message, kind = 'status') {
+    setObraMsg(message);
+    setObraMsgKind(kind);
+  }
+
+  function showWhatsAppNote(message, kind = 'status') {
+    setWaSentNote(message);
+    setWaSentNoteKind(kind);
+  }
 
   useEffect(() => {
     async function boot() {
@@ -280,19 +341,56 @@ export default function App() {
   }, [checkingAuth, user, authMode, legacyLogin]);
 
   useEffect(() => {
-    if (!user) return;
-    listObras().then(setObras).catch(() => setObras([]));
+    if (!user) return undefined;
+    refreshObras();
     refreshBudgets();
+    return () => {
+      obrasRequestId.current += 1;
+      budgetsRequestId.current += 1;
+    };
   }, [user]);
 
+  useEffect(() => {
+    if (!hasDraftContent(draft)) return undefined;
+    const warnBeforeLeaving = (event) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warnBeforeLeaving);
+    return () => window.removeEventListener('beforeunload', warnBeforeLeaving);
+  }, [draft]);
+
+  async function refreshObras() {
+    const requestId = ++obrasRequestId.current;
+    setObrasLoading(true);
+    setObrasError('');
+    try {
+      const data = await listObras();
+      if (requestId === obrasRequestId.current) setObras(data);
+    } catch (err) {
+      if (requestId === obrasRequestId.current) {
+        setObrasError(err.message || 'Não foi possível carregar as obras.');
+      }
+    } finally {
+      if (requestId === obrasRequestId.current) setObrasLoading(false);
+    }
+  }
+
   async function refreshBudgets() {
+    const requestId = ++budgetsRequestId.current;
+    setBudgetsLoading(true);
+    setBudgetsError('');
     try {
       const data = await listBudgets();
+      if (requestId !== budgetsRequestId.current) return;
       setBudgets(data.budgets || []);
       setDemoLimit(data.demoLimit || null);
-    } catch {
-      setBudgets([]);
-      setDemoLimit(null);
+    } catch (err) {
+      if (requestId === budgetsRequestId.current) {
+        setBudgetsError(err.message || 'Não foi possível carregar os orçamentos.');
+      }
+    } finally {
+      if (requestId === budgetsRequestId.current) setBudgetsLoading(false);
     }
   }
 
@@ -305,10 +403,19 @@ export default function App() {
     setExpandedGroups((prev) => (prev[group] ? {} : { [group]: true }));
   }
 
+  function updateCalculatorValue(key, value) {
+    setCalculatorValues((prev) => ({
+      ...prev,
+      [selectedCalcId]: {
+        ...(prev[selectedCalcId] || defaultValues(selectedCalc)),
+        [key]: value,
+      },
+    }));
+  }
+
   function selectCalculator(calc) {
     setSelectedCalcId(calc.id);
     setExpandedGroups({ [calc.group]: true });
-    setValues(defaultValues(calc));
     setResult(null);
     setCalcError('');
   }
@@ -372,7 +479,7 @@ export default function App() {
           : prev.laborValue,
       items: [...prev.items, ...items],
     }));
-    setDraftMsg(
+    showDraftMessage(
       laborResult
         ? `Mão de obra (${brl(result.laborTotal)}) transferida como valor de empreita. Os quantitativos permanecem separados. Vá em Orçamentos para revisar e salvar.`
         : `${items.length} item(ns) de "${selectedCalc.name}" adicionados ao orçamento em elaboração. Vá na aba Orçamentos para revisar os preços (digite-os) e salvar.`,
@@ -418,10 +525,16 @@ export default function App() {
   }
 
   function handleLogout() {
+    obrasRequestId.current += 1;
+    budgetsRequestId.current += 1;
     logout();
     setUser(null);
     setBudgets([]);
     setObras([]);
+    setObrasLoading(false);
+    setObrasError('');
+    setBudgetsLoading(false);
+    setBudgetsError('');
     setBudgetDetail(null);
     setDemoLimit(null);
   }
@@ -448,30 +561,40 @@ export default function App() {
 
   async function handleCreateObra(e) {
     e.preventDefault();
+    if (creatingObraRef.current) return;
+    creatingObraRef.current = true;
+    setCreatingObra(true);
     setObraMsg('');
     try {
       const obra = await createObra(obraForm);
       setObras((prev) => [obra, ...prev]);
+      setObrasError('');
       setObraForm({ name: '', address: '', clientName: '', clientPhone: '', proName: '', proPhone: '', notes: '' });
-      setObraMsg('Obra criada.');
+      showObraMessage('Obra criada.');
     } catch (err) {
-      setObraMsg(err.message || 'Não foi possível criar a obra.');
+      showObraMessage(err.message || 'Não foi possível criar a obra.', 'error');
+    } finally {
+      creatingObraRef.current = false;
+      setCreatingObra(false);
     }
   }
 
   async function handleSaveDraft() {
+    if (savingDraftRef.current) return;
     setDraftMsg('');
     if (demoLimitReached) {
-      setDraftMsg(`Limite do modo Demonstração atingido: você já criou ${DEMO_BUDGET_LIMIT} orçamentos. Crie uma conta ou entre com e-mail e senha para criar orçamentos ilimitados.`);
+      showDraftMessage(`Limite do modo Demonstração atingido: você já criou ${DEMO_BUDGET_LIMIT} orçamentos. Crie uma conta ou entre com e-mail e senha para criar orçamentos ilimitados.`, 'error');
       return;
     }
     if (draft.items.length === 0 && draftLaborTotal <= 0) {
-      setDraftMsg('Adicione itens ou informe um valor de mão de obra antes de salvar o orçamento.');
+      showDraftMessage('Adicione itens ou informe um valor de mão de obra antes de salvar o orçamento.', 'error');
       return;
     }
-    const idempotencyKey = draft.idempotencyKey || crypto.randomUUID();
-    if (!draft.idempotencyKey) setDraft((prev) => ({ ...prev, idempotencyKey }));
+    savingDraftRef.current = true;
+    setSavingDraft(true);
     try {
+      const idempotencyKey = draft.idempotencyKey || crypto.randomUUID();
+      if (!draft.idempotencyKey) setDraft((prev) => ({ ...prev, idempotencyKey }));
       const payload = {
         kind: draft.kind,
         etapa: draft.etapa || undefined,
@@ -502,11 +625,21 @@ export default function App() {
       setDraft(EMPTY_DRAFT);
       setBudgets((prev) => [budget, ...prev]);
       await refreshBudgets();
-      setDraftMsg('Orçamento salvo.');
+      showDraftMessage('Orçamento salvo.', 'success');
       await openBudget(budget._id);
     } catch (err) {
-      setDraftMsg(err.message || 'Não foi possível salvar o orçamento.');
+      showDraftMessage(err.message || 'Não foi possível salvar o orçamento.', 'error');
+    } finally {
+      savingDraftRef.current = false;
+      setSavingDraft(false);
     }
+  }
+
+  function handleClearDraft() {
+    if (savingDraftRef.current) return;
+    if (hasDraftContent(draft) && !window.confirm('Limpar o orçamento em elaboração? Esta ação não pode ser desfeita.')) return;
+    setDraft(EMPTY_DRAFT);
+    setDraftMsg('');
   }
 
   async function openBudget(id) {
@@ -517,7 +650,7 @@ export default function App() {
       setWaSentNote('');
     } catch (err) {
       setBudgetDetail(null);
-      setDraftMsg(err.message || 'Não foi possível abrir o orçamento.');
+      showDraftMessage(err.message || 'Não foi possível abrir o orçamento.', 'error');
     }
   }
 
@@ -532,7 +665,7 @@ export default function App() {
         setBudgetDetail(null);
       }
     } catch (err) {
-      setDraftMsg(err.message || 'Não foi possível excluir o orçamento.');
+      showDraftMessage(err.message || 'Não foi possível excluir o orçamento.', 'error');
     }
   }
 
@@ -544,7 +677,7 @@ export default function App() {
       setBudgetDetail(detail);
       setBudgets((prev) => prev.map((b) => (b._id === detail.budget._id ? detail.budget : b)));
     } catch (err) {
-      setDraftMsg(err.message || 'Não foi possível atualizar o status.');
+      showDraftMessage(err.message || 'Não foi possível atualizar o status.', 'error');
     }
   }
 
@@ -579,11 +712,11 @@ export default function App() {
       if (b.proPhone) targets.push({ who: 'profissional', phone: b.proPhone });
     }
     if (targets.length === 0) {
-      setWaSentNote('Cadastre o WhatsApp do destinatário escolhido no orçamento antes de enviar.');
+      showWhatsAppNote('Cadastre o WhatsApp do destinatário escolhido no orçamento antes de enviar.', 'error');
       return;
     }
     window.open(waLink(targets[0].phone, waPreview), '_blank');
-    setWaSentNote(
+    showWhatsAppNote(
       targets.length > 1
         ? `Abrindo o WhatsApp do ${targets[0].who}. Toque no link do ${targets[1].who} abaixo para enviar a cópia.`
         : `Abrindo o WhatsApp do ${targets[0].who}. Confira a mensagem antes de enviar.`,
@@ -593,7 +726,7 @@ export default function App() {
   if (checkingAuth) {
     return (
       <div className="app">
-        <p>Carregando…</p>
+        <p role="status">Carregando…</p>
       </div>
     );
   }
@@ -640,6 +773,8 @@ export default function App() {
                 <label htmlFor="auth-whatsapp">WhatsApp</label>
                 <input
                   id="auth-whatsapp"
+                  type="tel"
+                  inputMode="tel"
                   required
                   value={authForm.whatsapp}
                   onChange={(e) => setAuthForm({ ...authForm, whatsapp: e.target.value })}
@@ -668,6 +803,8 @@ export default function App() {
                 <label htmlFor="auth-legacy-whatsapp">WhatsApp cadastrado</label>
                 <input
                   id="auth-legacy-whatsapp"
+                  type="tel"
+                  inputMode="tel"
                   required
                   value={authForm.whatsapp}
                   onChange={(e) => setAuthForm({ ...authForm, whatsapp: e.target.value })}
@@ -676,7 +813,7 @@ export default function App() {
                 />
               </div>
             )}
-            {authError && <p className="error">{authError}</p>}
+            {authError && <p className="error" role="alert">{authError}</p>}
             <button className="btn btn-block" type="submit" disabled={authLoading}>
               {authLoading ? 'Aguarde…' : authMode === 'cadastro' ? 'Criar conta' : 'Entrar'}
             </button>
@@ -768,7 +905,14 @@ export default function App() {
                 onChange={(e) => setPasswordForm({ ...passwordForm, confirm: e.target.value })}
               />
             </div>
-            {passwordMessage && <p className={user.needsPassword ? 'error' : 'success'} role="status">{passwordMessage}</p>}
+            {passwordMessage && (
+              <p
+                className={passwordMessageKind === 'error' ? 'error' : 'success'}
+                role={passwordMessageKind === 'error' ? 'alert' : 'status'}
+              >
+                {passwordMessage}
+              </p>
+            )}
             <button type="submit" className="btn" disabled={passwordSaving}>
               {passwordSaving ? 'Salvando…' : 'Definir senha'}
             </button>
@@ -805,10 +949,31 @@ export default function App() {
         <p className="intro-copy">Escolha o cálculo, meça, confira o material e monte o orçamento na hora.</p>
         <div className="layout">
           <aside aria-label="Menu de calculadoras">
+            <div className="field calculator-search">
+              <label htmlFor="calculator-search">Buscar calculadora</label>
+              <input
+                id="calculator-search"
+                type="search"
+                value={calculatorSearch}
+                onChange={(e) => {
+                  const search = e.target.value;
+                  setCalculatorSearch(search);
+                  if (search.trim()) {
+                    setExpandedGroups(Object.fromEntries(CALCULATOR_GROUPS.map((group) => [group, true])));
+                  }
+                }}
+                placeholder="Ex.: parede, piso, telhado"
+              />
+            </div>
             {CALCULATOR_GROUPS.map((group) => {
-              const list = CALCULATORS.filter((c) => c.group === group);
+              const allInGroup = CALCULATORS.filter((c) => c.group === group);
+              const list = allInGroup.filter((calc) => (
+                !searchTerm
+                || normalizeSearchText(`${calc.name} ${CALCULATOR_DESCRIPTIONS[calc.id] || calc.group} ${calc.group}`).includes(searchTerm)
+              ));
+              if (searchTerm && list.length === 0) return null;
               const open = !!expandedGroups[group];
-              const hasSelected = list.some((calc) => calc.id === selectedCalcId);
+              const hasSelected = allInGroup.some((calc) => calc.id === selectedCalcId);
               return (
                 <section className={`group${hasSelected ? ' has-selected' : ''}`} key={group}>
                   <button type="button" className="group-toggle" onClick={() => toggleGroup(group)} aria-expanded={open}>
@@ -841,6 +1006,9 @@ export default function App() {
                 </section>
               );
             })}
+            {searchTerm && !CALCULATORS.some((calc) => (
+              normalizeSearchText(`${calc.name} ${CALCULATOR_DESCRIPTIONS[calc.id] || calc.group} ${calc.group}`).includes(searchTerm)
+            )) && <p className="muted" role="status">Nenhuma calculadora encontrada. Tente outro termo.</p>}
             <p className="muted small">Decimais podem ser digitados com vírgula (ex.: 2,5). Nenhum preço é sugerido: preços só entram no orçamento, digitados por você.</p>
           </aside>
 
@@ -860,7 +1028,7 @@ export default function App() {
                       <select
                         id={`calc-${input.key}`}
                         value={values[input.key] ?? ''}
-                        onChange={(e) => setValues({ ...values, [input.key]: e.target.value })}
+                        onChange={(e) => updateCalculatorValue(input.key, e.target.value)}
                       >
                         {input.options.map((opt) => (
                           <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -872,7 +1040,7 @@ export default function App() {
                         type="text"
                         inputMode="decimal"
                         value={values[input.key] ?? ''}
-                        onChange={(e) => setValues({ ...values, [input.key]: e.target.value })}
+                        onChange={(e) => updateCalculatorValue(input.key, e.target.value)}
                         placeholder="Ex.: 2,5"
                       />
                     )}
@@ -902,13 +1070,20 @@ export default function App() {
                   </button>
                 )}
               </div>
-              {calcError && <p className="error">{calcError}</p>}
-              {draftMsg && tab === 'calculadoras' && <p className="success">{draftMsg}</p>}
+              {calcError && <p className="error" role="alert">{calcError}</p>}
+              {draftMsg && tab === 'calculadoras' && (
+                <p
+                  className={draftMsgKind === 'error' ? 'error' : draftMsgKind === 'success' ? 'success' : 'muted'}
+                  role={draftMsgKind === 'error' ? 'alert' : 'status'}
+                >
+                  {draftMsg}
+                </p>
+              )}
             </section>
 
             {result && (
               <section className="card" aria-label="Resultado">
-                <h2>Resultado — {selectedCalc.name}</h2>
+                <h2 aria-live="polite">Resultado — {selectedCalc.name}</h2>
                 <div className="result-list">
                   {result.items.map((item, i) => (
                     <div className={`result-row${i === 0 ? ' featured' : ''}`} key={`${item.label}-${i}`}>
@@ -941,7 +1116,7 @@ export default function App() {
         <main>
           <section className="card">
             <h2>Nova obra</h2>
-            <form onSubmit={handleCreateObra}>
+            <form onSubmit={handleCreateObra} aria-busy={creatingObra}>
               <div className="grid2">
                 <div className="field">
                   <label htmlFor="obra-name">Nome da obra *</label>
@@ -957,7 +1132,7 @@ export default function App() {
                 </div>
                 <div className="field">
                   <label htmlFor="obra-client-phone">Cliente — WhatsApp</label>
-                  <input id="obra-client-phone" value={obraForm.clientPhone} onChange={(e) => setObraForm({ ...obraForm, clientPhone: e.target.value })} placeholder="(19) 99999-9999" />
+                  <input id="obra-client-phone" type="tel" inputMode="tel" autoComplete="tel" value={obraForm.clientPhone} onChange={(e) => setObraForm({ ...obraForm, clientPhone: e.target.value })} placeholder="(19) 99999-9999" />
                 </div>
                 <div className="field">
                   <label htmlFor="obra-pro">Profissional — nome</label>
@@ -965,21 +1140,34 @@ export default function App() {
                 </div>
                 <div className="field">
                   <label htmlFor="obra-pro-phone">Profissional — WhatsApp</label>
-                  <input id="obra-pro-phone" value={obraForm.proPhone} onChange={(e) => setObraForm({ ...obraForm, proPhone: e.target.value })} placeholder="(19) 99999-9999" />
+                  <input id="obra-pro-phone" type="tel" inputMode="tel" autoComplete="tel" value={obraForm.proPhone} onChange={(e) => setObraForm({ ...obraForm, proPhone: e.target.value })} placeholder="(19) 99999-9999" />
                 </div>
               </div>
               <div className="field">
                 <label htmlFor="obra-notes">Observações</label>
                 <textarea id="obra-notes" rows="2" value={obraForm.notes} onChange={(e) => setObraForm({ ...obraForm, notes: e.target.value })} />
               </div>
-              <button className="btn" type="submit">Criar obra</button>
-              {obraMsg && <p className="muted">{obraMsg}</p>}
+              <button className="btn" type="submit" disabled={creatingObra}>
+                {creatingObra ? 'Criando…' : 'Criar obra'}
+              </button>
+              {obraMsg && (
+                <p className={obraMsgKind === 'error' ? 'error' : 'success'} role={obraMsgKind === 'error' ? 'alert' : 'status'}>
+                  {obraMsg}
+                </p>
+              )}
             </form>
           </section>
 
-          <section className="card">
-            <h2>Minhas obras ({obras.length})</h2>
-            {obras.length === 0 && <p className="muted">Nenhuma obra ainda. Crie a primeira acima.</p>}
+          <section className="card" aria-busy={obrasLoading}>
+            <h2>Minhas obras{!obrasLoading && !obrasError ? ` (${obras.length})` : ''}</h2>
+            {obrasLoading && <p className="muted" role="status">Carregando obras…</p>}
+            {obrasError && (
+              <div>
+                <p className="error" role="alert">{obrasError}</p>
+                <button type="button" className="btn ghost" onClick={refreshObras}>Tentar carregar novamente</button>
+              </div>
+            )}
+            {!obrasLoading && !obrasError && obras.length === 0 && <p className="muted">Nenhuma obra ainda. Crie a primeira acima.</p>}
             {obras.map((obra) => (
               <article className="list-item" key={obra._id}>
                 <h4>{obra.name}</h4>
@@ -999,7 +1187,7 @@ export default function App() {
 
       {tab === 'orcamentos' && (
         <main>
-          <section className="card">
+          <section className="card" aria-busy={savingDraft}>
             <h2>Orçamento em elaboração</h2>
             {isDemo && (
               <p className={demoLimitReached ? 'warning' : 'muted'}>
@@ -1042,7 +1230,7 @@ export default function App() {
               </div>
               <div className="field">
                 <label htmlFor="draft-client-phone">Cliente — WhatsApp</label>
-                <input id="draft-client-phone" value={draft.clientPhone} onChange={(e) => setDraft({ ...draft, clientPhone: e.target.value })} placeholder="(19) 99999-9999" />
+                <input id="draft-client-phone" type="tel" inputMode="tel" autoComplete="tel" value={draft.clientPhone} onChange={(e) => setDraft({ ...draft, clientPhone: e.target.value })} placeholder="(19) 99999-9999" />
               </div>
               <div className="field">
                 <label htmlFor="draft-pro">Profissional — nome</label>
@@ -1050,7 +1238,7 @@ export default function App() {
               </div>
               <div className="field">
                 <label htmlFor="draft-pro-phone">Profissional — WhatsApp</label>
-                <input id="draft-pro-phone" value={draft.proPhone} onChange={(e) => setDraft({ ...draft, proPhone: e.target.value })} placeholder="(19) 99999-9999" />
+                <input id="draft-pro-phone" type="tel" inputMode="tel" autoComplete="tel" value={draft.proPhone} onChange={(e) => setDraft({ ...draft, proPhone: e.target.value })} placeholder="(19) 99999-9999" />
               </div>
               <div className="field">
                 <label htmlFor="draft-deadline">Prazo (dias)</label>
@@ -1133,18 +1321,33 @@ export default function App() {
               <textarea id="draft-notes" rows="2" value={draft.notes} onChange={(e) => setDraft({ ...draft, notes: e.target.value })} />
             </div>
             <p className="notice">{AVISO_ESTRUTURAL}</p>
+            <p className="muted small">O rascunho fica nesta sessão. Ao recarregar ou fechar a página, o navegador pedirá confirmação para evitar perda acidental.</p>
             <div className="row">
-              <button type="button" className="btn" onClick={handleSaveDraft} disabled={demoLimitReached}>
-                {demoLimitReached ? `Limite de ${DEMO_BUDGET_LIMIT} orçamentos atingido` : 'Salvar orçamento'}
+              <button type="button" className="btn" onClick={handleSaveDraft} disabled={demoLimitReached || savingDraft}>
+                {savingDraft ? 'Salvando…' : demoLimitReached ? `Limite de ${DEMO_BUDGET_LIMIT} orçamentos atingido` : 'Salvar orçamento'}
               </button>
-              <button type="button" className="btn ghost" onClick={() => { setDraft(EMPTY_DRAFT); setDraftMsg(''); }}>Limpar</button>
+              <button type="button" className="btn ghost" onClick={handleClearDraft} disabled={savingDraft}>Limpar</button>
             </div>
-            {draftMsg && <p className="muted">{draftMsg}</p>}
+            {draftMsg && (
+              <p
+                className={draftMsgKind === 'error' ? 'error' : draftMsgKind === 'success' ? 'success' : 'muted'}
+                role={draftMsgKind === 'error' ? 'alert' : 'status'}
+              >
+                {draftMsg}
+              </p>
+            )}
           </section>
 
-          <section className="card">
-            <h2>Orçamentos salvos ({budgets.length})</h2>
-            {budgets.length === 0 && <p className="muted">Nenhum orçamento salvo ainda.</p>}
+          <section className="card" aria-busy={budgetsLoading}>
+            <h2>Orçamentos salvos{!budgetsLoading && !budgetsError ? ` (${budgets.length})` : ''}</h2>
+            {budgetsLoading && <p className="muted" role="status">Carregando orçamentos…</p>}
+            {budgetsError && (
+              <div>
+                <p className="error" role="alert">{budgetsError}</p>
+                <button type="button" className="btn ghost" onClick={refreshBudgets}>Tentar carregar novamente</button>
+              </div>
+            )}
+            {!budgetsLoading && !budgetsError && budgets.length === 0 && <p className="muted">Nenhum orçamento salvo ainda.</p>}
             {budgets.map((b) => (
               <article className="list-item" key={b._id}>
                 <div className="row-between">
@@ -1221,7 +1424,11 @@ export default function App() {
                 <button type="button" className="btn secondary" onClick={() => handleBudgetStatus('enviado')}>Marcar como enviado</button>
                 <button type="button" className="btn ghost" onClick={() => handleBudgetStatus('aprovado')}>Marcar como aprovado</button>
               </div>
-              {waSentNote && <p className="muted">{waSentNote}</p>}
+              {waSentNote && (
+                <p className={waSentNoteKind === 'error' ? 'error' : 'muted'} role={waSentNoteKind === 'error' ? 'alert' : 'status'}>
+                  {waSentNote}
+                </p>
+              )}
               {waTarget === 'ambos' && budgetDetail.budget.proPhone && (
                 <p className="small">
                   Cópia para o profissional:{' '}
