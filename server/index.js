@@ -826,7 +826,7 @@ async function start() {
     if (admin?.isDemo) throw new Error('ADMIN_EMAIL não pode pertencer a uma conta de demonstração.');
     if (admin) {
       admin.role = 'admin';
-      if (!admin.passwordHash) admin.passwordHash = await hashPassword(ADMIN_PASSWORD);
+      admin.passwordHash = await hashPassword(ADMIN_PASSWORD);
       await admin.save();
     } else {
       admin = await User.create({

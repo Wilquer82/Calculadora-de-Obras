@@ -65,9 +65,9 @@ Depois de mudar qualquer variável no Static Site, é preciso fazer **redeploy**
 ### Conta e painel Admin
 
 1. No ambiente do **Web Service**, configure `ADMIN_EMAIL` e `ADMIN_PASSWORD` juntos. A senha deve ter entre 12 e 128 caracteres; mantenha os dois valores somente no Render ou no `.env` local, nunca no frontend ou no repositório.
-2. No próximo boot, se o e-mail ainda não existir, o servidor cria a conta `Administrador` com o papel Admin. Se a conta já existir, o servidor atribui o papel Admin e mantém a senha que já estava cadastrada; se ela ainda não tinha senha, usa `ADMIN_PASSWORD`.
+2. No próximo boot, se o e-mail ainda não existir, o servidor cria a conta `Administrador` com o papel Admin. Se a conta já existir, o servidor atribui o papel Admin e define a senha para o valor de `ADMIN_PASSWORD`.
 3. Entre com essa conta por e-mail/senha (ou Google, se já vinculado). O painel Admin aparece como uma aba própria e permite consultar cadastros, obras, orçamentos e itens, com paginação. O servidor valida o papel salvo no banco em cada rota administrativa; não é possível se tornar Admin enviando um campo no cadastro público.
-4. As variáveis servem para provisionar/promover a conta no boot. Depois de confirmar o primeiro acesso, remova `ADMIN_EMAIL` e `ADMIN_PASSWORD` do ambiente para não manter a senha inicial configurada. O papel Admin permanece salvo no banco. Não use uma conta de demonstração como `ADMIN_EMAIL`.
+4. Enquanto `ADMIN_EMAIL` e `ADMIN_PASSWORD` estiverem configurados, cada inicialização do backend reaplica essa senha à conta Admin. Depois de confirmar o acesso, remova as duas variáveis do ambiente; o papel Admin e a senha já definida permanecem no banco. Não use uma conta de demonstração como `ADMIN_EMAIL`.
 
 O painel inclui as contas de demonstração nas métricas e listas, mas não permite editar ou excluir dados globais. As operações normais de obras e orçamentos continuam limitadas à conta autenticada.
 
