@@ -201,6 +201,8 @@ button { cursor: pointer; }
 }
 .group-heading { display: grid; gap: 2px; }
 .group-heading strong { font-size: 1rem; }
+.group-title { display: flex; align-items: center; gap: 8px; }
+.group-title .icon { width: 18px; height: 18px; color: var(--accent); }
 .group-description { color: var(--muted); font-size: 0.86rem; }
 .group-trailing { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
 .group-toggle .count { color: var(--muted); font-size: 1.1rem; }

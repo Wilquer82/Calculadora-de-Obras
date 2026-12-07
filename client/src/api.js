@@ -132,17 +132,6 @@ export async function loginWithGoogle(credential) {
   return data;
 }
 
-export async function loginLegacy({ email, whatsapp }) {
-  const data = await request('/auth/legacy-login', {
-    method: 'POST',
-    body: { email, whatsapp },
-    auth: false,
-  });
-  requireToken(data, 'acessar conta antiga');
-  setToken(data.token);
-  return data;
-}
-
 export async function setPassword(password) {
   return request('/auth/password', { method: 'PUT', body: { password } });
 }

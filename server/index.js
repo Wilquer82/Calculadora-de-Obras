@@ -298,22 +298,6 @@ app.post('/api/auth/google', async (req, res, next) => {
   }
 });
 
-app.post('/api/auth/legacy-login', async (req, res, next) => {
-  try {
-    const { email, whatsapp } = req.body || {};
-    const cleanEmail = normalizeEmail(email);
-    const cleanWhatsapp = normalizeWhatsapp(whatsapp);
-    if (!cleanEmail || !cleanWhatsapp) return res.status(400).json({ error: 'Informe e-mail e WhatsApp.' });
-    const user = await User.findOne({ email: cleanEmail });
-    if (!user || user.passwordHash || user.whatsapp !== cleanWhatsapp) {
-      return res.status(401).json({ error: 'Os dados não correspondem a uma conta antiga sem senha.' });
-    }
-    return res.json({ token: signToken(user._id), user: publicUser(user) });
-  } catch (err) {
-    return next(err);
-  }
-});
-
 // Modo Demonstração: gera uma conta isolada por sessão, limitada a 15 orçamentos.
 app.post('/api/auth/demo', async (req, res, next) => {
   try {

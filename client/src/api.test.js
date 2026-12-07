@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { getObra, loginLegacy } from './api.js';
+import { getObra, login } from './api.js';
 
 const originalFetch = globalThis.fetch;
 
@@ -19,7 +19,7 @@ test('404 de rota de autenticação orienta a atualizar o Web Service', async ()
   globalThis.fetch = async () => jsonResponse(404, { error: 'Rota não encontrada.' });
 
   await assert.rejects(
-    loginLegacy({ email: 'legacy@example.com', whatsapp: '11999999999' }),
+    login({ email: 'user@example.com', password: 'a-secure-password' }),
     (error) => {
       assert.equal(error.status, 404);
       assert.match(error.message, /serviço Web do Render está atualizado/);
@@ -42,7 +42,7 @@ test('erro 500 preserva a mensagem da API', async () => {
   globalThis.fetch = async () => jsonResponse(500, { error: 'Erro interno do servidor.' });
 
   await assert.rejects(
-    loginLegacy({ email: 'legacy@example.com', whatsapp: '11999999999' }),
+    login({ email: 'user@example.com', password: 'a-secure-password' }),
     (error) => {
       assert.equal(error.status, 500);
       assert.equal(error.message, 'Erro interno do servidor.');

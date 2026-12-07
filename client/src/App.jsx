@@ -1,4 +1,34 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Building2,
+  BrickWall,
+  Calculator,
+  ClipboardList,
+  Columns3,
+  Construction,
+  Cuboid,
+  Droplets,
+  Fence,
+  Footprints,
+  Grid2X2,
+  HardHat,
+  House,
+  LandPlot,
+  Layers,
+  LayoutGrid,
+  Mountain,
+  Paintbrush,
+  PaintBucket,
+  PaintRoller,
+  PanelTop,
+  PanelsTopLeft,
+  Ruler,
+  ShieldCheck,
+  TreePine,
+  Toilet,
+  Wrench,
+  Zap,
+} from 'lucide-react';
 import { CALCULATORS, CALCULATOR_GROUPS, formatBR, parseNumber, clampLoss } from './calculations.js';
 import {
   createBudget,
@@ -10,7 +40,6 @@ import {
   listBudgets,
   listObras,
   login,
-  loginLegacy,
   loginWithGoogle,
   logout,
   me,
@@ -122,14 +151,48 @@ const GROUP_DESCRIPTIONS = {
   'Instalações e serviços': 'Água, elétrica, madeira, terra e mão de obra',
 };
 
-function AppIcon({ name }) {
-  const paths = {
-    calculator: <><rect x="5" y="3" width="14" height="18" rx="2" /><path d="M8 7h8M8 11h2m4 0h2m-8 4h2m4 0h2m-8 3h2m4 0h2" /></>,
-    building: <><path d="M3 21h18M5 21V7l7-4 7 4v14M9 21v-5h6v5M8 9h1m6 0h1m-8 3h1m6 0h1" /></>,
-    clipboard: <><rect x="5" y="4" width="14" height="17" rx="2" /><path d="M9 4.5h6V7H9zM8 11h8m-8 4h8m-8 4h5" /></>,
-    grid: <><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></>,
-  };
-  return <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name] || paths.grid}</svg>;
+const CALCULATOR_ICONS = {
+  parede: BrickWall,
+  concreto: Cuboid,
+  reboco: PaintRoller,
+  contrapiso: Layers,
+  ferragem: Ruler,
+  colunas: Columns3,
+  fundacao: LandPlot,
+  vigas: Construction,
+  laje: PanelsTopLeft,
+  escada: Footprints,
+  piso: Grid2X2,
+  chapisco: Paintbrush,
+  pintura: PaintBucket,
+  telhado: House,
+  gesso: PanelTop,
+  azulejo: LayoutGrid,
+  impermeabilizacao: ShieldCheck,
+  fossa: Toilet,
+  eletrica: Zap,
+  hidraulica: Droplets,
+  madeira: TreePine,
+  terraplanagem: Mountain,
+  'mao-de-obra': HardHat,
+  arrimo: Fence,
+};
+
+const GROUP_ICONS = {
+  'Estrutura e fundação': Construction,
+  'Alvenaria e revestimento': BrickWall,
+  'Cobertura e circulação': House,
+  'Instalações e serviços': Wrench,
+};
+
+function CalculatorIcon({ id }) {
+  const Icon = CALCULATOR_ICONS[id] || Calculator;
+  return <Icon className="icon" strokeWidth={1.8} aria-hidden="true" />;
+}
+
+function GroupIcon({ group }) {
+  const Icon = GROUP_ICONS[group] || Calculator;
+  return <Icon className="icon" strokeWidth={1.8} aria-hidden="true" />;
 }
 
 function buildBudgetText({ budget, items, showPrices, laborTotal }) {
@@ -176,7 +239,6 @@ export default function App() {
   const [authForm, setAuthForm] = useState({ name: '', email: '', whatsapp: '', password: '' });
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
-  const [legacyLogin, setLegacyLogin] = useState(false);
   const [passwordForm, setPasswordForm] = useState({ password: '', confirm: '' });
   const [passwordMessage, setPasswordMessage] = useState('');
   const [passwordMessageKind, setPasswordMessageKind] = useState('status');
@@ -287,7 +349,7 @@ export default function App() {
 
   useEffect(() => {
     const button = googleButtonRef.current;
-    if (checkingAuth || user || authMode !== 'login' || legacyLogin || !GOOGLE_CLIENT_ID || !button) return;
+    if (checkingAuth || user || authMode !== 'login' || !GOOGLE_CLIENT_ID || !button) return;
 
     let active = true;
     const renderGoogleButton = () => {
@@ -338,7 +400,7 @@ export default function App() {
       script.removeEventListener('error', handleScriptError);
       button.replaceChildren();
     };
-  }, [checkingAuth, user, authMode, legacyLogin]);
+  }, [checkingAuth, user, authMode]);
 
   useEffect(() => {
     if (!user) return undefined;
@@ -497,9 +559,7 @@ export default function App() {
         if (!data || !data.user) throw new Error('A API não devolveu os dados da conta. Confira a variável VITE_API_URL no Static Site do Render.');
         setUser(data.user);
       } else {
-        const data = legacyLogin
-          ? await loginLegacy({ email: authForm.email, whatsapp: authForm.whatsapp })
-          : await login({ email: authForm.email, password: authForm.password });
+        const data = await login({ email: authForm.email, password: authForm.password });
         if (!data || !data.user) throw new Error('A API não devolveu os dados de acesso. Confira a variável VITE_API_URL no Static Site do Render.');
         setUser(data.user);
       }
@@ -783,60 +843,30 @@ export default function App() {
                 />
               </div>
             )}
-            {authMode === 'cadastro' || !legacyLogin ? (
-              <div className="field">
-                <label htmlFor="auth-password">Senha</label>
-                <input
-                  id="auth-password"
-                  type="password"
-                  required
-                  minLength={12}
-                  maxLength={128}
-                  value={authForm.password}
-                  onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
-                  autoComplete={authMode === 'cadastro' ? 'new-password' : 'current-password'}
-                />
-                {authMode === 'cadastro' && <span className="muted small">Use pelo menos 12 caracteres.</span>}
-              </div>
-            ) : (
-              <div className="field">
-                <label htmlFor="auth-legacy-whatsapp">WhatsApp cadastrado</label>
-                <input
-                  id="auth-legacy-whatsapp"
-                  type="tel"
-                  inputMode="tel"
-                  required
-                  value={authForm.whatsapp}
-                  onChange={(e) => setAuthForm({ ...authForm, whatsapp: e.target.value })}
-                  placeholder="(19) 99999-9999"
-                  autoComplete="tel"
-                />
-              </div>
-            )}
+            <div className="field">
+              <label htmlFor="auth-password">Senha</label>
+              <input
+                id="auth-password"
+                type="password"
+                required
+                minLength={12}
+                maxLength={128}
+                value={authForm.password}
+                onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
+                autoComplete={authMode === 'cadastro' ? 'new-password' : 'current-password'}
+              />
+              {authMode === 'cadastro' && <span className="muted small">Use pelo menos 12 caracteres.</span>}
+            </div>
             {authError && <p className="error" role="alert">{authError}</p>}
             <button className="btn btn-block" type="submit" disabled={authLoading}>
               {authLoading ? 'Aguarde…' : authMode === 'cadastro' ? 'Criar conta' : 'Entrar'}
             </button>
           </form>
-          {authMode === 'login' && !legacyLogin && GOOGLE_CLIENT_ID && (
+          {authMode === 'login' && GOOGLE_CLIENT_ID && (
             <div className="google-login">
               <p className="muted small">ou continue com</p>
               <div ref={googleButtonRef} className="google-login-button" />
             </div>
-          )}
-          {authMode === 'login' && (
-            <p className="small">
-              <button
-                type="button"
-                className="btn ghost"
-                onClick={() => {
-                  setLegacyLogin((current) => !current);
-                  setAuthError('');
-                }}
-              >
-                {legacyLogin ? 'Voltar ao acesso por senha' : 'Minha conta antiga ainda não tem senha'}
-              </button>
-            </p>
           )}
           <p>
             {authMode === 'cadastro' ? 'Já tem conta? ' : 'Ainda não tem conta? '}
@@ -926,20 +956,20 @@ export default function App() {
 
       <nav className="tabs" aria-label="Abas principais">
         <button type="button" className={tab === 'calculadoras' ? 'active' : ''} onClick={() => setTab('calculadoras')} aria-current={tab === 'calculadoras' ? 'page' : undefined}>
-          <AppIcon name="calculator" /><span>Calcular</span>
+          <Calculator className="icon" strokeWidth={1.8} aria-hidden="true" /><span>Calcular</span>
         </button>
         <button type="button" className={tab === 'obras' ? 'active' : ''} onClick={() => setTab('obras')} aria-current={tab === 'obras' ? 'page' : undefined}>
-          <AppIcon name="building" /><span>Obras{obras.length ? ` (${obras.length})` : ''}</span>
+          <Building2 className="icon" strokeWidth={1.8} aria-hidden="true" /><span>Obras{obras.length ? ` (${obras.length})` : ''}</span>
         </button>
         <button type="button" className={tab === 'orcamentos' ? 'active' : ''} onClick={() => setTab('orcamentos')} aria-current={tab === 'orcamentos' ? 'page' : undefined}>
-          <AppIcon name="clipboard" /><span>Orçamentos{budgets.length ? ` (${budgets.length})` : ''}</span>
+          <ClipboardList className="icon" strokeWidth={1.8} aria-hidden="true" /><span>Orçamentos{budgets.length ? ` (${budgets.length})` : ''}</span>
         </button>
       </nav>
 
       {tab === 'calculadoras' && (
         <>
         <section className="selected-calc-card" aria-live="polite">
-          <AppIcon name="grid" />
+          <CalculatorIcon id={selectedCalc.id} />
           <div>
             <p className="eyebrow">Calculadora em uso — resumo sempre visível</p>
             <h2>{selectedCalc.name}</h2>
@@ -978,7 +1008,10 @@ export default function App() {
                 <section className={`group${hasSelected ? ' has-selected' : ''}`} key={group}>
                   <button type="button" className="group-toggle" onClick={() => toggleGroup(group)} aria-expanded={open}>
                     <span className="group-heading">
-                      <strong>{group}</strong>
+                      <span className="group-title">
+                        <GroupIcon group={group} />
+                        <strong>{group}</strong>
+                      </span>
                       <span className="group-description">{GROUP_DESCRIPTIONS[group] || `${list.length} calculadoras`}</span>
                     </span>
                     <span className="group-trailing">
@@ -996,7 +1029,7 @@ export default function App() {
                           onClick={() => selectCalculator(calc)}
                           aria-pressed={calc.id === selectedCalcId}
                         >
-                          <AppIcon name="grid" />
+                          <CalculatorIcon id={calc.id} />
                           <strong>{calc.name}</strong>
                           <span>{CALCULATOR_DESCRIPTIONS[calc.id] || calc.group}</span>
                         </button>

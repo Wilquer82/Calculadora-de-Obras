@@ -79,7 +79,7 @@ O app atual é web/PWA; configurar o login Google não publica automaticamente u
 1. Abra `<URL-do-back-end>/api/health` no navegador. Se responder JSON com `status: "ok"` (e `db: "connected"` quando o MongoDB está ligado), o back-end está no ar e conectado.
 2. Se `/api/health` retornar **Not Found** (página 404 do Render) ou a página do front: o back-end está fora do ar, ou a URL usada não é a do Web Service — confira o nome/URL do serviço no Render.
 3. Se o front mostrar “A API não respondeu em JSON” ao entrar no modo Demonstração ou ao criar conta: a `VITE_API_URL` não está configurada (ou está errada) no Static Site, e o front chamou o próprio Static Site, que devolveu a página HTML em vez de JSON. Ajuste a variável e faça redeploy do Static Site.
-4. Se login de conta antiga ou definição de senha retornar **404 / Rota não encontrada**, o código atual já contém `POST /api/auth/legacy-login` e `PUT /api/auth/password`. Faça redeploy do **Web Service** a partir do commit mais recente da branch `main`, confirme **Root Directory: `server`** e **Start Command: `npm start`**, e confira se `VITE_API_URL` aponta para a URL desse Web Service. O redeploy do Static Site sozinho não atualiza a API.
+4. Contas antigas sem senha não podem mais entrar com e-mail e WhatsApp. Os registros e e-mails existentes continuam no banco `CalculoObras` até que sejam removidos manualmente; faça e verifique um backup antes de limpar esse banco. Uma sessão antiga ainda autenticada pode definir senha pela tela. Para atualizar a API, faça redeploy do **Web Service** a partir do commit mais recente da branch `main`, confirme **Root Directory: `server`** e **Start Command: `npm start`**, e confira se `VITE_API_URL` aponta para esse serviço. O redeploy do Static Site sozinho não atualiza a API.
 
 ## Deploy no Render (conta da Fox Tail)
 
@@ -117,7 +117,6 @@ Ou use o `render.yaml` na raiz (Blueprint): no Render, **New → Blueprint**, ap
 - `POST /api/auth/register` `{name, email, whatsapp, password}` → `{token, user}`
 - `POST /api/auth/login` `{email, password}` → `{token, user}`
 - `POST /api/auth/google` `{credential}` → `{token, user}` (requer `GOOGLE_CLIENT_ID`)
-- `POST /api/auth/legacy-login` `{email, whatsapp}` → acesso temporário a contas antigas ainda sem senha
 - `PUT /api/auth/password` `{password}` (Bearer) → define a senha da conta autenticada
 - `GET /api/auth/me` (Bearer)
 - `GET/POST /api/obras`, `GET/PUT/DELETE /api/obras/:id`
