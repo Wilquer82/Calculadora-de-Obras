@@ -6,6 +6,11 @@
 //   aplicada a quantidades de material, nunca a medidas, degraus ou prazo.
 // - NENHUM preço de material é inventado aqui: não há preço em nenhuma
 //   calculadora. Preço só existe quando o usuário digita no orçamento.
+// - Ferragem (aço) é sempre quantificada em METROS (unit 'm'): o preço
+//   unitário no orçamento é R$/m, como o pedreiro compra (barra de 12 m).
+//   O peso em kg aparece só no passo a passo, como referência, e nunca
+//   como item de orçamento. Onde o aço é estimado em kg/m³ ou kg/m²,
+//   a conversão para metros usa Ø 10 mm (0,617 kg/m) como referência.
 // - Todo resultado é estimativa de quantitativo, não dimensionamento
 //   estrutural (o aviso também aparece em App.jsx, em cada resultado).
 //
@@ -151,12 +156,13 @@ const parede = {
       const [l, p] = sel(values, 'secaoColuna', '15x15').split('x').map((s) => parseNumber(s, 15) / 100);
       const volCol = nCol * l * p * alt;
       const barras = num(values, 'barrasColuna', 4);
+      const acoM = withLoss(nCol * barras * alt, lossPct);
       const acoKg = withLoss(nCol * barras * alt * (STEEL_KG_PER_M[10] || 0.617), lossPct);
       items.push(
         { label: 'Concreto das colunas', qty: round2(volCol), unit: 'm³' },
-        { label: 'Aço Ø 10 mm das colunas', qty: acoKg, unit: 'kg' },
+        { label: 'Aço Ø 10 mm das colunas', qty: acoM, unit: 'm' },
       );
-      steps.push(`Colunas: ${formatBR(nCol, 0)} × (${formatBR(l * 100, 0)} × ${formatBR(p * 100, 0)} cm) × ${formatBR(alt)} m = ${formatBR(volCol)} m³ de concreto; aço: ${formatBR(nCol, 0)} colunas × ${formatBR(barras, 0)} barras × ${formatBR(alt)} m × 0,617 kg/m, com perda = ${formatBR(acoKg)} kg.`);
+      steps.push(`Colunas: ${formatBR(nCol, 0)} × (${formatBR(l * 100, 0)} × ${formatBR(p * 100, 0)} cm) × ${formatBR(alt)} m = ${formatBR(volCol)} m³ de concreto; aço: ${formatBR(nCol, 0)} colunas × ${formatBR(barras, 0)} barras × ${formatBR(alt)} m = ${formatBR(acoM)} m, com perda (peso de referência: ${formatBR(acoKg)} kg).`);
       warnings.push('Coluna não dimensiona a estrutura: seção e aço aqui são só quantitativo. Pilar e viga precisam de projeto estrutural.');
     }
     if (sel(values, 'vigaAmarracao', 'sim') === 'sim') {
@@ -313,22 +319,22 @@ const ferragem = {
     const peso = withLoss(totalM * kgM, lossPct);
     const items = [
       { label: `Barras Ø ${diam.replace('.', ',')} mm (${formatBR(compBarra)} m cada)`, qty: barras, unit: 'un' },
-      { label: 'Comprimento total de aço', qty: round2(totalM), unit: 'm' },
-      { label: `Peso do aço Ø ${diam.replace('.', ',')} mm`, qty: peso, unit: 'kg' },
+      { label: 'Comprimento total de aço', qty: withLoss(totalM, lossPct), unit: 'm' },
     ];
     const steps = [
-      `Comprimento total: ${formatBR(barras, 0)} barras × ${formatBR(compBarra)} m = ${formatBR(totalM)} m.`,
-      `Peso: ${formatBR(totalM)} m × ${formatBR(kgM, 3)} kg/m = ${formatBR(totalM * kgM)} kg, com perda de ${clampLoss(lossPct)}% = ${formatBR(peso)} kg.`,
+      `Comprimento total: ${formatBR(barras, 0)} barras × ${formatBR(compBarra)} m = ${formatBR(totalM)} m, com perda de ${clampLoss(lossPct)}% = ${formatBR(withLoss(totalM, lossPct))} m.`,
+      `Peso de referência (não entra no orçamento): ${formatBR(totalM)} m × ${formatBR(kgM, 3)} kg/m = ${formatBR(totalM * kgM)} kg, com perda de ${clampLoss(lossPct)}% = ${formatBR(peso)} kg.`,
     ];
     const nEst = num(values, 'estribos', 0);
     if (nEst > 0) {
       const per = num(values, 'perimetroEstribo', 0.6);
+      const totalEstM = withLoss(nEst * per, lossPct);
       const pesoEst = withLoss(nEst * per * (STEEL_KG_PER_M[4.2] || 0.109), lossPct);
       items.push({ label: 'Estribos Ø 4,2 mm', qty: nEst, unit: 'un' });
-      items.push({ label: 'Peso dos estribos', qty: pesoEst, unit: 'kg' });
-      steps.push(`Estribos: ${formatBR(nEst, 0)} × ${formatBR(per)} m × 0,109 kg/m, com perda = ${formatBR(pesoEst)} kg.`);
+      items.push({ label: 'Comprimento total dos estribos Ø 4,2 mm', qty: totalEstM, unit: 'm' });
+      steps.push(`Estribos: ${formatBR(nEst, 0)} × ${formatBR(per)} m = ${formatBR(totalEstM)} m, com perda (peso de referência: ${formatBR(pesoEst)} kg).`);
     }
-    return { items, steps, warnings: [ESTIMATIVA, 'Bitola e quantidade de aço dependem do projeto estrutural; aqui é só o peso do que foi digitado.'] };
+    return { items, steps, warnings: [ESTIMATIVA, 'Bitola e quantidade de aço dependem do projeto estrutural; aqui é só o comprimento do que foi digitado.'] };
   },
 };
 
@@ -357,6 +363,7 @@ const colunas = {
     const diam = sel(values, 'diametro', '10');
     const kgM = STEEL_KG_PER_M[diam] || 0.617;
     const vol = qtd * larg * prof * alt;
+    const acoM = withLoss(qtd * barras * alt, lossPct);
     const acoKg = withLoss(qtd * barras * alt * kgM, lossPct);
     const esp = Math.max(5, num(values, 'espacamentoEstribo', 15)) / 100;
     const estribos = Math.ceil(qtd * (alt / esp));
@@ -364,13 +371,13 @@ const colunas = {
     return {
       items: [
         { label: 'Concreto das colunas', qty: round2(vol), unit: 'm³' },
-        { label: `Aço Ø ${diam.replace('.', ',')} mm`, qty: acoKg, unit: 'kg' },
+        { label: `Aço Ø ${diam.replace('.', ',')} mm`, qty: acoM, unit: 'm' },
         { label: 'Estribos Ø 4,2 mm', qty: estribos, unit: 'un' },
         { label: 'Fôrma (madeira)', qty: round2(formaM2), unit: 'm²' },
       ],
       steps: [
         `Concreto: ${formatBR(qtd, 0)} × ${formatBR(larg * 100, 0)} × ${formatBR(prof * 100, 0)} cm × ${formatBR(alt)} m = ${formatBR(vol)} m³.`,
-        `Aço: ${formatBR(qtd, 0)} × ${formatBR(barras, 0)} barras × ${formatBR(alt)} m × ${formatBR(kgM, 3)} kg/m, com perda de ${clampLoss(lossPct)}% = ${formatBR(acoKg)} kg.`,
+        `Aço: ${formatBR(qtd, 0)} × ${formatBR(barras, 0)} barras × ${formatBR(alt)} m = ${formatBR(acoM)} m, com perda (peso de referência: ${formatBR(acoKg)} kg).`,
         `Estribos: ${formatBR(alt)} m ÷ ${formatBR(esp * 100, 0)} cm por coluna × ${formatBR(qtd, 0)} colunas = ${formatBR(estribos, 0)} un.`,
         `Fôrma: perímetro ${formatBR(2 * (larg + prof))} m × altura ${formatBR(alt)} m × ${formatBR(qtd, 0)} = ${formatBR(formaM2)} m².`,
       ],
@@ -420,12 +427,14 @@ const fundacao = {
       escavacao = qtd * (larg + 0.2) * (comp + 0.2) * (alt + 0.1);
     }
     const acoKg = withLoss(vol * 80, lossPct);
+    // Aço estimado em kg/m³ convertido para metros com Ø 10 mm (0,617 kg/m) de referência.
+    const acoM = withLoss((vol * 80) / (STEEL_KG_PER_M[10] || 0.617), lossPct);
     const rotulo = tipo === 'sapata' ? 'Sapatas' : tipo === 'baldrame' ? 'Viga baldrame' : 'Estacas';
     return {
       items: [
         { label: `Concreto — ${rotulo}`, qty: round2(vol), unit: 'm³' },
         { label: 'Escavação', qty: round2(escavacao), unit: 'm³' },
-        { label: 'Aço estimado (80 kg/m³)', qty: acoKg, unit: 'kg' },
+        { label: 'Aço estimado (80 kg/m³, Ø 10 mm ref.)', qty: acoM, unit: 'm' },
       ],
       steps: [
         tipo === 'estaca'
@@ -434,7 +443,7 @@ const fundacao = {
             ? `Baldrame: ${formatBR(comp)} m × ${formatBR(larg)} m × ${formatBR(alt)} m = ${formatBR(vol)} m³.`
             : `Sapata: ${formatBR(qtd, 0)} × ${formatBR(larg)} m × ${formatBR(comp)} m × ${formatBR(alt)} m = ${formatBR(vol)} m³.`,
         `Escavação (com folga de trabalho): ${formatBR(escavacao)} m³.`,
-        `Aço (referência de 80 kg/m³): ${formatBR(vol)} × 80 = ${formatBR(vol * 80, 0)} kg, com perda = ${formatBR(acoKg)} kg.`,
+        `Aço (referência de 80 kg/m³, Ø 10 mm — 0,617 kg/m): ${formatBR(vol)} × 80 = ${formatBR(vol * 80, 0)} kg ≈ ${formatBR(acoM)} m, com perda.`,
       ],
       warnings: [ESTIMATIVA, 'O tipo e as dimensões da fundação dependem de sondagem do solo e projeto estrutural.'],
     };
@@ -464,6 +473,7 @@ const vigas = {
     const diam = sel(values, 'diametro', '10');
     const kgM = STEEL_KG_PER_M[diam] || 0.617;
     const vol = comp * larg * alt;
+    const acoM = withLoss(barras * comp, lossPct);
     const acoKg = withLoss(barras * comp * kgM, lossPct);
     const esp = Math.max(5, num(values, 'espacamentoEstribo', 15)) / 100;
     const estribos = Math.ceil(comp / esp);
@@ -471,13 +481,13 @@ const vigas = {
     return {
       items: [
         { label: 'Concreto das vigas', qty: round2(vol), unit: 'm³' },
-        { label: `Aço Ø ${diam.replace('.', ',')} mm`, qty: acoKg, unit: 'kg' },
+        { label: `Aço Ø ${diam.replace('.', ',')} mm`, qty: acoM, unit: 'm' },
         { label: 'Estribos Ø 4,2 mm', qty: estribos, unit: 'un' },
         { label: 'Fôrma (madeira)', qty: round2(formaM2), unit: 'm²' },
       ],
       steps: [
         `Concreto: ${formatBR(comp)} m × ${formatBR(larg * 100, 0)} cm × ${formatBR(alt * 100, 0)} cm = ${formatBR(vol)} m³.`,
-        `Aço: ${formatBR(barras, 0)} barras × ${formatBR(comp)} m × ${formatBR(kgM, 3)} kg/m, com perda = ${formatBR(acoKg)} kg.`,
+        `Aço: ${formatBR(barras, 0)} barras × ${formatBR(comp)} m = ${formatBR(acoM)} m, com perda (peso de referência: ${formatBR(acoKg)} kg).`,
         `Estribos: ${formatBR(comp)} m ÷ ${formatBR(esp * 100, 0)} cm = ${formatBR(estribos, 0)} un.`,
       ],
       warnings: [ESTIMATIVA, 'Seção e aço da viga precisam de projeto estrutural.'],
@@ -510,16 +520,18 @@ const laje = {
     const esp = num(values, 'espessura', 10) / 100;
     const vol = tipo === 'macica' ? area * esp : area * Math.max(esp, 0.04);
     const acoKg = withLoss(area * (tipo === 'macica' ? 10 : 6), lossPct);
+    // Aço estimado em kg/m² convertido para metros com Ø 10 mm (0,617 kg/m) de referência.
+    const acoM = withLoss((area * (tipo === 'macica' ? 10 : 6)) / (STEEL_KG_PER_M[10] || 0.617), lossPct);
     const items = [
       { label: 'Concreto da laje', qty: withLoss(vol, lossPct), unit: 'm³' },
-      { label: 'Aço (malha / treliça)', qty: acoKg, unit: 'kg' },
+      { label: 'Aço (malha / treliça, Ø 10 mm ref.)', qty: acoM, unit: 'm' },
       { label: 'Escoramento / fôrma', qty: round2(area), unit: 'm²' },
     ];
     const steps = [
       tipo === 'macica'
         ? `Concreto (maciça): ${formatBR(area)} m² × ${formatBR(esp * 100, 0)} cm = ${formatBR(vol)} m³, com perda = ${formatBR(withLoss(vol, lossPct))} m³.`
         : `Concreto (capa de ${formatBR(Math.max(esp, 0.04) * 100, 0)} cm): ${formatBR(area)} m² × ${formatBR(Math.max(esp, 0.04))} m = ${formatBR(vol)} m³, com perda = ${formatBR(withLoss(vol, lossPct))} m³.`,
-      `Aço: ${formatBR(area)} m² × ${tipo === 'macica' ? 10 : 6} kg/m², com perda = ${formatBR(acoKg)} kg.`,
+      `Aço: ${formatBR(area)} m² × ${tipo === 'macica' ? 10 : 6} kg/m² = ${formatBR(acoKg)} kg ≈ ${formatBR(acoM)} m (Ø 10 mm ref.), com perda.`,
     ];
     if (tipo !== 'macica') {
       const pecas = Math.ceil(withLoss(area * 2, lossPct));
@@ -577,13 +589,15 @@ const escada = {
     const areaPatamar = patamarComprimento * patamarLargura;
     const vol = inclinada * largura * 0.1 + areaPatamar * 0.1;
     const acoKg = withLoss(vol * 90, lossPct);
+    // Aço estimado em kg/m³ convertido para metros com Ø 10 mm (0,617 kg/m) de referência.
+    const acoM = withLoss((vol * 90) / (STEEL_KG_PER_M[10] || 0.617), lossPct);
     const areaForma = inclinada * largura + areaPatamar;
     const items = [
       { label: 'Degraus', qty: degraus, unit: 'un' },
       { label: 'Espelho real de cada degrau', qty: round2(espelhoReal), unit: 'cm' },
       { label: 'Projeção horizontal', qty: round2(projecao), unit: 'm' },
       { label: 'Concreto (lance + patamar, 10 cm)', qty: withLoss(vol, lossPct), unit: 'm³' },
-      { label: 'Aço estimado (90 kg/m³)', qty: acoKg, unit: 'kg' },
+      { label: 'Aço estimado (90 kg/m³, Ø 10 mm ref.)', qty: acoM, unit: 'm' },
       { label: 'Fôrma (lance e patamar)', qty: round2(areaForma), unit: 'm²' },
     ];
     if (hasLanding) {
@@ -594,6 +608,7 @@ const escada = {
       `Espelho real: ${formatBR(altura * 100, 0)} ÷ ${formatBR(degraus, 0)} = ${formatBR(espelhoReal, 1)} cm por degrau.`,
       `Projeção: (${formatBR(degraus, 0)} − 1) degraus × ${formatBR(pisoCm, 0)} cm = ${formatBR(projecao)} m.`,
       `Concreto: lance inclinado + patamar = ${formatBR(vol)} m³, com perda = ${formatBR(withLoss(vol, lossPct))} m³.`,
+      `Aço (referência de 90 kg/m³, Ø 10 mm — 0,617 kg/m): ${formatBR(vol)} × 90 = ${formatBR(vol * 90, 0)} kg ≈ ${formatBR(acoM)} m, com perda.`,
     ];
     if (hasLanding) {
       steps.push(`Patamar: ${formatBR(patamarComprimento)} m × ${formatBR(patamarLargura)} m = ${formatBR(areaPatamar)} m²; volume aproximado com 10 cm de espessura.`);
@@ -1251,17 +1266,18 @@ const arrimo = {
     if (tipo === 'concreto-armado') {
       items.push(
         { label: 'Concreto do arrimo', qty: withLoss(vol, lossPct), unit: 'm³' },
-        { label: 'Aço estimado (80 kg/m³)', qty: withLoss(vol * 80, lossPct), unit: 'kg' },
+        { label: 'Aço estimado (80 kg/m³, Ø 10 mm ref.)', qty: withLoss((vol * 80) / (STEEL_KG_PER_M[10] || 0.617), lossPct), unit: 'm' },
       );
-      steps.push(`Aço: ${formatBR(vol)} m³ × 80 kg/m³, com perda = ${formatBR(withLoss(vol * 80, lossPct))} kg.`);
+      steps.push(`Aço (referência de 80 kg/m³, Ø 10 mm — 0,617 kg/m): ${formatBR(vol)} m³ × 80 kg/m³ = ${formatBR(vol * 80, 0)} kg ≈ ${formatBR(withLoss((vol * 80) / (STEEL_KG_PER_M[10] || 0.617), lossPct))} m, com perda.`);
     } else if (tipo === 'bloco-armado') {
       const blocos = Math.ceil(withLoss(altura * comp * 12.5, lossPct));
       items.push(
         { label: 'Blocos estruturais 14x19x39 cm', qty: blocos, unit: 'un' },
         { label: 'Concreto de preenchimento (graute)', qty: withLoss(vol * 0.4, lossPct), unit: 'm³' },
-        { label: 'Aço estimado', qty: withLoss(altura * comp * 4, lossPct), unit: 'kg' },
+        { label: 'Aço estimado (Ø 10 mm ref.)', qty: withLoss((altura * comp * 4) / (STEEL_KG_PER_M[10] || 0.617), lossPct), unit: 'm' },
       );
       steps.push(`Blocos: ${formatBR(altura * comp)} m² × 12,5 un/m², com perda = ${formatBR(blocos, 0)} un.`);
+      steps.push(`Aço (referência de 4 kg/m², Ø 10 mm — 0,617 kg/m): ${formatBR(altura * comp)} m² × 4 = ${formatBR(altura * comp * 4, 0)} kg ≈ ${formatBR(withLoss((altura * comp * 4) / (STEEL_KG_PER_M[10] || 0.617), lossPct))} m, com perda.`);
     } else {
       items.push({ label: 'Blocos / pedras — volume do muro', qty: withLoss(vol, lossPct), unit: 'm³' });
     }
