@@ -77,6 +77,12 @@ export const STEEL_OPTIONS = Object.keys(STEEL_KG_PER_M).map((d) => ({
   label: `${d.replace('.', ',')} mm`,
 }));
 
+// Espessuras usuais de estribo (CA-60/CA-50): 4,2 a 8 mm.
+export const STIRRUP_OPTIONS = ['4.2', '5', '6.3', '8'].map((d) => ({
+  value: d,
+  label: `${d.replace('.', ',')} mm`,
+}));
+
 function num(values, key, def = 0) {
   return parseNumber(values ? values[key] : undefined, def);
 }
@@ -131,6 +137,7 @@ const parede = {
     },
     { key: 'diametroColuna', label: 'Espessura do ferro da coluna (bitola)', type: 'select', def: '10', options: STEEL_OPTIONS },
     { key: 'espacamentoEstribo', label: 'Espaçamento entre os estribos (cm)', type: 'number', def: 15, step: 1 },
+    { key: 'diametroEstribo', label: 'Espessura do estribo (bitola)', type: 'select', def: '4.2', options: STIRRUP_OPTIONS },
     { key: 'vigaAmarracao', label: 'Viga de amarração no topo', type: 'select', def: 'sim', options: [{ value: 'sim', label: 'Sim' }, { value: 'nao', label: 'Não' }] },
     { key: 'baldrame', label: 'Viga baldrame na base', type: 'select', def: 'nao', options: [{ value: 'sim', label: 'Sim' }, { value: 'nao', label: 'Não' }] },
   ],
@@ -181,22 +188,26 @@ const parede = {
       const acoKg = withLoss(nCol * barras * alt * kgMCol, lossPct);
       const estribosPorColuna = Math.ceil(alt / esp);
       const nEstribos = nCol * estribosPorColuna;
+      const diamEst = sel(values, 'diametroEstribo', '4.2');
+      const kgMEst = STEEL_KG_PER_M[diamEst] || 0.109;
       const estribosM = withLoss(nEstribos * perEstribo, lossPct);
-      const pesoEstribos = withLoss(nEstribos * perEstribo * (STEEL_KG_PER_M[4.2] || 0.109), lossPct);
+      const pesoEstribos = withLoss(nEstribos * perEstribo * kgMEst, lossPct);
+      const barrasEst12m = Math.ceil(estribosM / 12);
       const barras12m = Math.ceil(acoM / 12);
       items.push({ label: 'Concreto das colunas', qty: round2(volCol), unit: 'm³' });
       if (nCanto > 0) items.push({ label: `Aço Ø ${diamCol.replace('.', ',')} mm — colunas de canto`, qty: acoCantoM, unit: 'm' });
       if (nInter > 0) items.push({ label: `Aço Ø ${diamCol.replace('.', ',')} mm — colunas intermediárias`, qty: acoInterM, unit: 'm' });
       items.push(
-        { label: 'Estribos Ø 4,2 mm das colunas', qty: nEstribos, unit: 'un' },
+        { label: `Estribos Ø ${diamEst.replace('.', ',')} mm das colunas`, qty: nEstribos, unit: 'un' },
         { label: 'Comprimento total dos estribos das colunas', qty: estribosM, unit: 'm' },
+        { label: 'Barras de 12 m para os estribos das colunas', qty: barrasEst12m, unit: 'un' },
       );
       steps.push(`Colunas: ${formatBR(nCol, 0)} no total (${formatBR(nCanto, 0)} de canto + ${formatBR(nInter, 0)} intermediárias) × (${formatBR(l * 100, 0)} × ${formatBR(p * 100, 0)} cm) × ${formatBR(alt)} m = ${formatBR(volCol)} m³ de concreto.`);
       steps.push(`Aço por coluna: ${formatBR(barras, 0)} ferros Ø ${diamCol.replace('.', ',')} mm × ${formatBR(alt)} m = ${formatBR(acoPorColuna)} m, com perda.`);
       if (nCanto > 0) steps.push(`Aço — colunas de canto: ${formatBR(nCanto, 0)} × ${formatBR(acoPorColuna)} m = ${formatBR(acoCantoM)} m.`);
       if (nInter > 0) steps.push(`Aço — colunas intermediárias: ${formatBR(nInter, 0)} × ${formatBR(acoPorColuna)} m = ${formatBR(acoInterM)} m.`);
       steps.push(`Total de aço das colunas: ${formatBR(acoM)} m (peso de referência: ${formatBR(acoKg)} kg) — ${formatBR(barras12m, 0)} barras de 12 m a comprar.`);
-      steps.push(`Estribos: 1 a cada ${formatBR(esp * 100, 0)} cm → ${formatBR(estribosPorColuna, 0)} por coluna × ${formatBR(nCol, 0)} colunas = ${formatBR(nEstribos, 0)} estribos; perímetro ${formatBR(perEstribo)} m cada = ${formatBR(estribosM)} m no total, com perda (peso de referência: ${formatBR(pesoEstribos)} kg).`);
+      steps.push(`Estribos Ø ${diamEst.replace('.', ',')} mm: 1 a cada ${formatBR(esp * 100, 0)} cm → ${formatBR(estribosPorColuna, 0)} por coluna × ${formatBR(nCol, 0)} colunas = ${formatBR(nEstribos, 0)} estribos; perímetro ${formatBR(perEstribo)} m cada = ${formatBR(estribosM)} m no total, com perda (peso de referência: ${formatBR(pesoEstribos)} kg) = ${formatBR(barrasEst12m, 0)} barras de 12 m.`);
       warnings.push('Coluna não dimensiona a estrutura: seção e aço aqui são só quantitativo. Pilar e viga precisam de projeto estrutural.');
     }
     if (sel(values, 'vigaAmarracao', 'sim') === 'sim') {
@@ -343,6 +354,7 @@ const ferragem = {
     { key: 'comprimentoBarra', label: 'Comprimento de cada barra (m)', type: 'number', def: 12, step: 0.5 },
     { key: 'estribos', label: 'Estribos (un.) — opcional', type: 'number', def: 0, step: 1 },
     { key: 'perimetroEstribo', label: 'Perímetro de cada estribo (m)', type: 'number', def: 0.6, step: 0.05 },
+    { key: 'diametroEstribo', label: 'Espessura do estribo (bitola)', type: 'select', def: '4.2', options: STIRRUP_OPTIONS },
   ],
   compute(values, lossPct) {
     const diam = sel(values, 'diametro', '10');
@@ -362,11 +374,15 @@ const ferragem = {
     const nEst = num(values, 'estribos', 0);
     if (nEst > 0) {
       const per = num(values, 'perimetroEstribo', 0.6);
+      const diamEst = sel(values, 'diametroEstribo', '4.2');
+      const kgMEst = STEEL_KG_PER_M[diamEst] || 0.109;
       const totalEstM = withLoss(nEst * per, lossPct);
-      const pesoEst = withLoss(nEst * per * (STEEL_KG_PER_M[4.2] || 0.109), lossPct);
-      items.push({ label: 'Estribos Ø 4,2 mm', qty: nEst, unit: 'un' });
-      items.push({ label: 'Comprimento total dos estribos Ø 4,2 mm', qty: totalEstM, unit: 'm' });
-      steps.push(`Estribos: ${formatBR(nEst, 0)} × ${formatBR(per)} m = ${formatBR(totalEstM)} m, com perda (peso de referência: ${formatBR(pesoEst)} kg).`);
+      const pesoEst = withLoss(nEst * per * kgMEst, lossPct);
+      const barrasEst12m = Math.ceil(totalEstM / 12);
+      items.push({ label: `Estribos Ø ${diamEst.replace('.', ',')} mm`, qty: nEst, unit: 'un' });
+      items.push({ label: `Comprimento total dos estribos Ø ${diamEst.replace('.', ',')} mm`, qty: totalEstM, unit: 'm' });
+      items.push({ label: 'Barras de 12 m para os estribos', qty: barrasEst12m, unit: 'un' });
+      steps.push(`Estribos Ø ${diamEst.replace('.', ',')} mm: ${formatBR(nEst, 0)} × ${formatBR(per)} m = ${formatBR(totalEstM)} m, com perda (peso de referência: ${formatBR(pesoEst)} kg) = ${formatBR(barrasEst12m, 0)} barras de 12 m.`);
     }
     return { items, steps, warnings: [ESTIMATIVA, 'Bitola e quantidade de aço dependem do projeto estrutural; aqui é só o comprimento do que foi digitado.'] };
   },
@@ -387,6 +403,7 @@ const colunas = {
     { key: 'barras', label: 'Barras por coluna', type: 'number', def: 4, step: 1 },
     { key: 'diametro', label: 'Diâmetro das barras', type: 'select', def: '10', options: STEEL_OPTIONS },
     { key: 'espacamentoEstribo', label: 'Espaçamento dos estribos (cm)', type: 'number', def: 15, step: 1 },
+    { key: 'diametroEstribo', label: 'Espessura do estribo (bitola)', type: 'select', def: '4.2', options: STIRRUP_OPTIONS },
   ],
   compute(values, lossPct) {
     const qtd = num(values, 'quantidade', 4);
@@ -401,18 +418,26 @@ const colunas = {
     const acoKg = withLoss(qtd * barras * alt * kgM, lossPct);
     const esp = Math.max(5, num(values, 'espacamentoEstribo', 15)) / 100;
     const estribos = Math.ceil(qtd * (alt / esp));
+    const diamEst = sel(values, 'diametroEstribo', '4.2');
+    const kgMEst = STEEL_KG_PER_M[diamEst] || 0.109;
+    const perEstribo = 2 * (larg + prof);
+    const estribosM = withLoss(estribos * perEstribo, lossPct);
+    const pesoEstribos = withLoss(estribos * perEstribo * kgMEst, lossPct);
+    const barrasEst12m = Math.ceil(estribosM / 12);
     const formaM2 = qtd * 2 * (larg + prof) * alt;
     return {
       items: [
         { label: 'Concreto das colunas', qty: round2(vol), unit: 'm³' },
         { label: `Aço Ø ${diam.replace('.', ',')} mm`, qty: acoM, unit: 'm' },
-        { label: 'Estribos Ø 4,2 mm', qty: estribos, unit: 'un' },
+        { label: `Estribos Ø ${diamEst.replace('.', ',')} mm`, qty: estribos, unit: 'un' },
+        { label: 'Comprimento total dos estribos', qty: estribosM, unit: 'm' },
+        { label: 'Barras de 12 m para os estribos', qty: barrasEst12m, unit: 'un' },
         { label: 'Fôrma (madeira)', qty: round2(formaM2), unit: 'm²' },
       ],
       steps: [
         `Concreto: ${formatBR(qtd, 0)} × ${formatBR(larg * 100, 0)} × ${formatBR(prof * 100, 0)} cm × ${formatBR(alt)} m = ${formatBR(vol)} m³.`,
         `Aço: ${formatBR(qtd, 0)} × ${formatBR(barras, 0)} barras × ${formatBR(alt)} m = ${formatBR(acoM)} m, com perda (peso de referência: ${formatBR(acoKg)} kg).`,
-        `Estribos: ${formatBR(alt)} m ÷ ${formatBR(esp * 100, 0)} cm por coluna × ${formatBR(qtd, 0)} colunas = ${formatBR(estribos, 0)} un.`,
+        `Estribos Ø ${diamEst.replace('.', ',')} mm: ${formatBR(alt)} m ÷ ${formatBR(esp * 100, 0)} cm por coluna × ${formatBR(qtd, 0)} colunas = ${formatBR(estribos, 0)} un; perímetro ${formatBR(perEstribo)} m cada = ${formatBR(estribosM)} m no total, com perda (peso de referência: ${formatBR(pesoEstribos)} kg) = ${formatBR(barrasEst12m, 0)} barras de 12 m.`,
         `Fôrma: perímetro ${formatBR(2 * (larg + prof))} m × altura ${formatBR(alt)} m × ${formatBR(qtd, 0)} = ${formatBR(formaM2)} m².`,
       ],
       warnings: [ESTIMATIVA, 'Seção, barras e estribos não dimensionam o pilar. Siga o projeto estrutural.'],
@@ -498,6 +523,7 @@ const vigas = {
     { key: 'barras', label: 'Barras por viga (total)', type: 'number', def: 4, step: 1 },
     { key: 'diametro', label: 'Diâmetro das barras', type: 'select', def: '10', options: STEEL_OPTIONS },
     { key: 'espacamentoEstribo', label: 'Espaçamento dos estribos (cm)', type: 'number', def: 15, step: 1 },
+    { key: 'diametroEstribo', label: 'Espessura do estribo (bitola)', type: 'select', def: '4.2', options: STIRRUP_OPTIONS },
   ],
   compute(values, lossPct) {
     const comp = num(values, 'comprimento', 10);
@@ -511,18 +537,26 @@ const vigas = {
     const acoKg = withLoss(barras * comp * kgM, lossPct);
     const esp = Math.max(5, num(values, 'espacamentoEstribo', 15)) / 100;
     const estribos = Math.ceil(comp / esp);
+    const diamEst = sel(values, 'diametroEstribo', '4.2');
+    const kgMEst = STEEL_KG_PER_M[diamEst] || 0.109;
+    const perEstribo = 2 * (larg + alt);
+    const estribosM = withLoss(estribos * perEstribo, lossPct);
+    const pesoEstribos = withLoss(estribos * perEstribo * kgMEst, lossPct);
+    const barrasEst12m = Math.ceil(estribosM / 12);
     const formaM2 = comp * (2 * alt + larg);
     return {
       items: [
         { label: 'Concreto das vigas', qty: round2(vol), unit: 'm³' },
         { label: `Aço Ø ${diam.replace('.', ',')} mm`, qty: acoM, unit: 'm' },
-        { label: 'Estribos Ø 4,2 mm', qty: estribos, unit: 'un' },
+        { label: `Estribos Ø ${diamEst.replace('.', ',')} mm`, qty: estribos, unit: 'un' },
+        { label: 'Comprimento total dos estribos', qty: estribosM, unit: 'm' },
+        { label: 'Barras de 12 m para os estribos', qty: barrasEst12m, unit: 'un' },
         { label: 'Fôrma (madeira)', qty: round2(formaM2), unit: 'm²' },
       ],
       steps: [
         `Concreto: ${formatBR(comp)} m × ${formatBR(larg * 100, 0)} cm × ${formatBR(alt * 100, 0)} cm = ${formatBR(vol)} m³.`,
         `Aço: ${formatBR(barras, 0)} barras × ${formatBR(comp)} m = ${formatBR(acoM)} m, com perda (peso de referência: ${formatBR(acoKg)} kg).`,
-        `Estribos: ${formatBR(comp)} m ÷ ${formatBR(esp * 100, 0)} cm = ${formatBR(estribos, 0)} un.`,
+        `Estribos Ø ${diamEst.replace('.', ',')} mm: ${formatBR(comp)} m ÷ ${formatBR(esp * 100, 0)} cm = ${formatBR(estribos, 0)} un; perímetro ${formatBR(perEstribo)} m cada = ${formatBR(estribosM)} m no total, com perda (peso de referência: ${formatBR(pesoEstribos)} kg) = ${formatBR(barrasEst12m, 0)} barras de 12 m.`,
       ],
       warnings: [ESTIMATIVA, 'Seção e aço da viga precisam de projeto estrutural.'],
     };
