@@ -397,8 +397,17 @@ const colunas = {
   name: 'Colunas e Pilares',
   inputs: [
     { key: 'quantidade', label: 'Quantidade de colunas', type: 'number', def: 4, step: 1 },
-    { key: 'largura', label: 'Largura da seção (cm)', type: 'number', def: 15, step: 1 },
-    { key: 'profundidade', label: 'Profundidade da seção (cm)', type: 'number', def: 15, step: 1 },
+    {
+      key: 'secao', label: 'Seção da coluna', type: 'select', def: '15x15',
+      options: [
+        { value: '15x15', label: '15 x 15 cm' },
+        { value: '15x20', label: '15 x 20 cm' },
+        { value: '20x20', label: '20 x 20 cm' },
+        { value: '20x30', label: '20 x 30 cm' },
+        { value: '25x25', label: '25 x 25 cm' },
+        { value: '30x30', label: '30 x 30 cm' },
+      ],
+    },
     { key: 'altura', label: 'Altura de cada coluna (m)', type: 'number', def: 3, step: 0.1 },
     { key: 'barras', label: 'Barras por coluna', type: 'number', def: 4, step: 1 },
     { key: 'diametro', label: 'Diâmetro das barras', type: 'select', def: '10', options: STEEL_OPTIONS },
@@ -407,8 +416,12 @@ const colunas = {
   ],
   compute(values, lossPct) {
     const qtd = num(values, 'quantidade', 4);
-    const larg = num(values, 'largura', 15) / 100;
-    const prof = num(values, 'profundidade', 15) / 100;
+    // Seção escolhida (ex.: 15x15, 20x20); orçamentos antigos sem 'secao'
+    // usam largura/profundidade salvos.
+    const secao = sel(values, 'secao', '');
+    const [larg, prof] = secao && secao.includes('x')
+      ? secao.split('x').map((v) => parseNumber(v, 15) / 100)
+      : [num(values, 'largura', 15) / 100, num(values, 'profundidade', 15) / 100];
     const alt = num(values, 'altura', 3);
     const barras = num(values, 'barras', 4);
     const diam = sel(values, 'diametro', '10');
