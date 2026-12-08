@@ -111,7 +111,8 @@ const parede = {
     { key: 'portas', label: 'Portas (un.) — 0,90 x 2,10 m cada', type: 'number', def: 0, step: 1 },
     { key: 'janelas', label: 'Janelas (un.) — 1,20 x 1,20 m cada', type: 'number', def: 0, step: 1 },
     { key: 'portoes', label: 'Portões (un.) — 3,00 x 2,20 m cada', type: 'number', def: 0, step: 1 },
-    { key: 'colunas', label: 'Colunas de canto / intermediárias (un.)', type: 'number', def: 0, step: 1 },
+    { key: 'colunasCanto', label: 'Colunas de canto (un.)', type: 'number', def: 0, step: 1 },
+    { key: 'colunasIntermediarias', label: 'Colunas intermediárias (un.)', type: 'number', def: 0, step: 1 },
     {
       key: 'secaoColuna', label: 'Seção da coluna', type: 'select', def: '15x15',
       options: [
@@ -120,7 +121,16 @@ const parede = {
         { value: '20x20', label: '20 x 20 cm' },
       ],
     },
-    { key: 'barrasColuna', label: 'Barras de aço por coluna', type: 'number', def: 4, step: 1 },
+    {
+      key: 'barrasColuna', label: 'Ferros por coluna (armação)', type: 'select', def: '4',
+      options: [
+        { value: '2', label: '2 ferros' },
+        { value: '3', label: '3 ferros' },
+        { value: '4', label: '4 ferros' },
+      ],
+    },
+    { key: 'diametroColuna', label: 'Espessura do ferro da coluna (bitola)', type: 'select', def: '10', options: STEEL_OPTIONS },
+    { key: 'espacamentoEstribo', label: 'Espaçamento entre os estribos (cm)', type: 'number', def: 15, step: 1 },
     { key: 'vigaAmarracao', label: 'Viga de amarração no topo', type: 'select', def: 'sim', options: [{ value: 'sim', label: 'Sim' }, { value: 'nao', label: 'Não' }] },
     { key: 'baldrame', label: 'Viga baldrame na base', type: 'select', def: 'nao', options: [{ value: 'sim', label: 'Sim' }, { value: 'nao', label: 'Não' }] },
   ],
@@ -151,18 +161,42 @@ const parede = {
       `Argamassa: ${formatBR(areaLiquida)} m² × 0,02 m³/m² = ${formatBR(areaLiquida * 0.02)} m³, com perda = ${formatBR(argamassaM3)} m³.`,
     ];
     const warnings = [ESTIMATIVA];
-    const nCol = num(values, 'colunas', 0);
+    const nCanto = num(values, 'colunasCanto', 0);
+    const nInter = num(values, 'colunasIntermediarias', 0);
+    const nCol = nCanto + nInter;
     if (nCol > 0) {
       const [l, p] = sel(values, 'secaoColuna', '15x15').split('x').map((s) => parseNumber(s, 15) / 100);
       const volCol = nCol * l * p * alt;
       const barras = num(values, 'barrasColuna', 4);
+      const diamCol = sel(values, 'diametroColuna', '10');
+      const kgMCol = STEEL_KG_PER_M[diamCol] || 0.617;
+      const esp = Math.max(5, num(values, 'espacamentoEstribo', 15)) / 100;
+      const perEstribo = 2 * (l + p);
+      // Mesma configuração para colunas de canto e intermediárias:
+      // aço por coluna, estribos pelo espaçamento e total em metros.
+      const acoPorColuna = withLoss(barras * alt, lossPct);
+      const acoCantoM = withLoss(nCanto * barras * alt, lossPct);
+      const acoInterM = withLoss(nInter * barras * alt, lossPct);
       const acoM = withLoss(nCol * barras * alt, lossPct);
-      const acoKg = withLoss(nCol * barras * alt * (STEEL_KG_PER_M[10] || 0.617), lossPct);
+      const acoKg = withLoss(nCol * barras * alt * kgMCol, lossPct);
+      const estribosPorColuna = Math.ceil(alt / esp);
+      const nEstribos = nCol * estribosPorColuna;
+      const estribosM = withLoss(nEstribos * perEstribo, lossPct);
+      const pesoEstribos = withLoss(nEstribos * perEstribo * (STEEL_KG_PER_M[4.2] || 0.109), lossPct);
+      const barras12m = Math.ceil(acoM / 12);
+      items.push({ label: 'Concreto das colunas', qty: round2(volCol), unit: 'm³' });
+      if (nCanto > 0) items.push({ label: `Aço Ø ${diamCol.replace('.', ',')} mm — colunas de canto`, qty: acoCantoM, unit: 'm' });
+      if (nInter > 0) items.push({ label: `Aço Ø ${diamCol.replace('.', ',')} mm — colunas intermediárias`, qty: acoInterM, unit: 'm' });
       items.push(
-        { label: 'Concreto das colunas', qty: round2(volCol), unit: 'm³' },
-        { label: 'Aço Ø 10 mm das colunas', qty: acoM, unit: 'm' },
+        { label: 'Estribos Ø 4,2 mm das colunas', qty: nEstribos, unit: 'un' },
+        { label: 'Comprimento total dos estribos das colunas', qty: estribosM, unit: 'm' },
       );
-      steps.push(`Colunas: ${formatBR(nCol, 0)} × (${formatBR(l * 100, 0)} × ${formatBR(p * 100, 0)} cm) × ${formatBR(alt)} m = ${formatBR(volCol)} m³ de concreto; aço: ${formatBR(nCol, 0)} colunas × ${formatBR(barras, 0)} barras × ${formatBR(alt)} m = ${formatBR(acoM)} m, com perda (peso de referência: ${formatBR(acoKg)} kg).`);
+      steps.push(`Colunas: ${formatBR(nCol, 0)} no total (${formatBR(nCanto, 0)} de canto + ${formatBR(nInter, 0)} intermediárias) × (${formatBR(l * 100, 0)} × ${formatBR(p * 100, 0)} cm) × ${formatBR(alt)} m = ${formatBR(volCol)} m³ de concreto.`);
+      steps.push(`Aço por coluna: ${formatBR(barras, 0)} ferros Ø ${diamCol.replace('.', ',')} mm × ${formatBR(alt)} m = ${formatBR(acoPorColuna)} m, com perda.`);
+      if (nCanto > 0) steps.push(`Aço — colunas de canto: ${formatBR(nCanto, 0)} × ${formatBR(acoPorColuna)} m = ${formatBR(acoCantoM)} m.`);
+      if (nInter > 0) steps.push(`Aço — colunas intermediárias: ${formatBR(nInter, 0)} × ${formatBR(acoPorColuna)} m = ${formatBR(acoInterM)} m.`);
+      steps.push(`Total de aço das colunas: ${formatBR(acoM)} m (peso de referência: ${formatBR(acoKg)} kg) — ${formatBR(barras12m, 0)} barras de 12 m a comprar.`);
+      steps.push(`Estribos: 1 a cada ${formatBR(esp * 100, 0)} cm → ${formatBR(estribosPorColuna, 0)} por coluna × ${formatBR(nCol, 0)} colunas = ${formatBR(nEstribos, 0)} estribos; perímetro ${formatBR(perEstribo)} m cada = ${formatBR(estribosM)} m no total, com perda (peso de referência: ${formatBR(pesoEstribos)} kg).`);
       warnings.push('Coluna não dimensiona a estrutura: seção e aço aqui são só quantitativo. Pilar e viga precisam de projeto estrutural.');
     }
     if (sel(values, 'vigaAmarracao', 'sim') === 'sim') {
