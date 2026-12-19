@@ -11,7 +11,7 @@ try {
   // Storage may be unavailable in restricted browser contexts.
 }
 
-async function request(path, { method = 'GET', body, auth = true, csrf = true } = {}) {
+async function request(path, { method = 'GET', body, auth = true, csrf = true, signal } = {}) {
   const normalizedMethod = method.toUpperCase();
   const headers = { 'Content-Type': 'application/json' };
   if (auth && csrf && UNSAFE_METHODS.has(normalizedMethod)) {
@@ -24,6 +24,7 @@ async function request(path, { method = 'GET', body, auth = true, csrf = true } 
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
       credentials: 'include',
+      signal,
     });
   } catch {
     throw new Error(
@@ -285,6 +286,14 @@ export async function deleteItem(budgetId, itemId) {
   return request(`/budgets/${budgetId}/items/${itemId}`, { method: 'DELETE' });
 }
 
-export async function health() {
-  return request('/health', { auth: false });
+// Health check com teto por tentativa (usado pela tela de loading de
+// boot enquanto o backend gratuito do Render acorda).
+export async function health(timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await request('/health', { auth: false, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }

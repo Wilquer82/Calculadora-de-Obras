@@ -12,9 +12,50 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <title>Calculadora de Obra</title>
+    <!-- Splash imediato: aparece antes do bundle React carregar, para
+         nunca mostrar tela branca. O React substitui este conteúdo ao
+         montar (a tela de loading de boot continua em BootGate.jsx). -->
+    <style>
+      .boot-splash {
+        min-height: 100dvh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        background: #111110;
+        color: #f5f3f0;
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+        text-align: center;
+      }
+      .boot-splash h1 { font-size: 1.4rem; margin: 0 0 4px; }
+      .boot-splash p { margin: 0 0 20px; color: #a7a29c; font-size: 0.95rem; }
+      .boot-splash .spinner {
+        width: 44px;
+        height: 44px;
+        margin: 0 auto 16px;
+        border-radius: 50%;
+        border: 5px solid #352111;
+        border-top-color: #ff781f;
+        animation: boot-spin 0.9s linear infinite;
+      }
+      .boot-splash .loading { color: #ff781f; font-weight: 600; margin: 0; }
+      @keyframes boot-spin { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) {
+        .boot-splash .spinner { animation-duration: 2.4s; }
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="boot-splash">
+        <div>
+          <h1>Calculadora de Obra</h1>
+          <p>Quantitativos, obras e orçamentos para compartilhar no WhatsApp.</p>
+          <div class="spinner" aria-hidden="true"></div>
+          <p class="loading" role="status" aria-live="polite">Carregando…</p>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>
