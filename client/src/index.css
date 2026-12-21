@@ -402,6 +402,31 @@ textarea.preview { width: 100%; min-height: 220px; padding: 10px; border: 1px so
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; }
 }
 
+/* Rodapé jurídico (privacidade/termos) e aceite no cadastro */
+.legal-footer {
+  margin-top: 24px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-align: center;
+}
+.legal-footer p { margin: 4px 0; }
+.terms-accept label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-weight: 400;
+  cursor: pointer;
+}
+.terms-accept input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+
 /* Tela de loading de boot (BootGate.jsx): aguarda o backend acordar */
 .boot-screen {
   min-height: 100dvh;

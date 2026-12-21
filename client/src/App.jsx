@@ -247,6 +247,19 @@ function buildBudgetText({ budget, items, showPrices, laborTotal }) {
   return lines.join('\n');
 }
 
+function LegalFooter() {
+  return (
+    <footer className="legal-footer">
+      <p>
+        <a href="/privacidade.html" target="_blank" rel="noreferrer">Privacidade</a>
+        {' · '}
+        <a href="/termos.html" target="_blank" rel="noreferrer">Termos de Uso</a>
+      </p>
+      <p>Wilquer Figueiredo / Fox Tail Consultoria — Lindóia/SP — fox.tail.cons@gmail.com</p>
+    </footer>
+  );
+}
+
 export default function App() {
   const [user, setUser] = useState(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
@@ -257,6 +270,7 @@ export default function App() {
     new URLSearchParams(window.location.hash.slice(1)).has('reset-password') ? 'redefinir' : 'login'
   ));
   const [authForm, setAuthForm] = useState({ name: '', email: '', whatsapp: '', password: '' });
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [authError, setAuthError] = useState('');
   const [authStatus, setAuthStatus] = useState('');
   const [logoutError, setLogoutError] = useState('');
@@ -777,6 +791,7 @@ export default function App() {
         setAuthStatus('Senha redefinida. Entre com sua nova senha.');
       } else if (authMode === 'cadastro') {
         if (!authForm.name.trim()) throw new Error('Informe o nome.');
+        if (!acceptedTerms) throw new Error('Para criar a conta, aceite os Termos de Uso e a Política de Privacidade.');
         const data = await register(authForm);
         if (!data || !data.user) throw new Error('A API não devolveu os dados da conta. Confira a variável VITE_API_URL no Static Site do Render.');
         acceptAuthenticatedUser(data.user);
@@ -1218,6 +1233,25 @@ export default function App() {
                 </div>
               </>
             )}
+            {authMode === 'cadastro' && (
+              <div className="field terms-accept">
+                <label htmlFor="auth-terms">
+                  <input
+                    id="auth-terms"
+                    type="checkbox"
+                    required
+                    checked={acceptedTerms}
+                    onChange={(e) => setAcceptedTerms(e.target.checked)}
+                  />
+                  <span>
+                    Li e aceito os{' '}
+                    <a href="/termos.html" target="_blank" rel="noreferrer">Termos de Uso</a>
+                    {' '}e a{' '}
+                    <a href="/privacidade.html" target="_blank" rel="noreferrer">Política de Privacidade</a>.
+                  </span>
+                </label>
+              </div>
+            )}
             {authError && <p className="error" role="alert">{authError}</p>}
             <button className="btn btn-block" type="submit" disabled={authLoading}>
               {authLoading
@@ -1295,6 +1329,7 @@ export default function App() {
             </p>
           )}
         </main>
+        <LegalFooter />
       </div>
     );
   }
@@ -2249,6 +2284,7 @@ export default function App() {
           )}
         </main>
       )}
+      <LegalFooter />
     </div>
   );
 }
