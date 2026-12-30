@@ -1,11 +1,12 @@
 const TEST_SESSION_SECRET = 'test-session-secret-with-at-least-32-characters';
 process.env.SESSION_SECRET = TEST_SESSION_SECRET;
+process.env.ASAAS_WEBHOOK_TOKEN = 'webhook-test-token';
 
 const assert = require('node:assert/strict');
 const { createHash, createHmac } = require('node:crypto');
 const { after, before, beforeEach, test } = require('node:test');
 const mongoose = require('mongoose');
-const { app, User, Obra, RateLimitBucket, signToken, hashPassword, verifyPassword } = require('./index');
+const { app, User, Obra, RateLimitBucket, BillingEvent, signToken, hashPassword, verifyPassword, setBillingClient } = require('./index');
 const mailer = require('./mailer');
 
 const ADMIN_ID = '507f1f77bcf86cd799439011';
@@ -29,6 +30,8 @@ let users;
 let obras;
 let rateLimitBuckets;
 let sentEmails;
+let billingEvents;
+let billingCalls;
 let server;
 let baseUrl;
 
@@ -47,6 +50,7 @@ function makeUser(data) {
     passwordResetTokenHash: data.passwordResetTokenHash || null,
     passwordResetExpiresAt: data.passwordResetExpiresAt || null,
     lastLoginIpHash: data.lastLoginIpHash || null,
+    subscription: data.subscription || {},
     createdAt: data.createdAt || new Date(),
     async save() {
       users.set(String(this._id), this);
@@ -68,7 +72,7 @@ function queryUserById(id) {
   };
 }
 
-async function request(path, { token, cookie, csrfToken, method = 'GET', body } = {}) {
+async function request(path, { token, cookie, csrfToken, method = 'GET', body, headers: extraHeaders } = {}) {
   const headers = {};
   if (token) {
     headers.Cookie = `calculadora_obra_session=${encodeURIComponent(token)}`;
@@ -80,6 +84,7 @@ async function request(path, { token, cookie, csrfToken, method = 'GET', body } 
   }
   if (cookie) headers.Cookie = cookie;
   if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
+  Object.assign(headers, extraHeaders || {});
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const response = await fetch(`${baseUrl}${path}`, {
     method,
@@ -100,6 +105,25 @@ beforeEach(() => {
   obras = [];
   rateLimitBuckets = new Map();
   sentEmails = [];
+  billingEvents = new Map();
+  billingCalls = [];
+  setBillingClient({
+    createCustomer: async (customer) => { billingCalls.push(['customer', customer]); return { id: 'cus_123' }; },
+    createCheckout: async (payload) => { billingCalls.push(['checkout', payload]); return { id: 'checkout-123' }; },
+    cancelSubscription: async (id) => { billingCalls.push(['cancel', id]); return { id, deleted: true }; },
+    checkoutUrl: (id) => `https://asaas.example/checkout?id=${id}`,
+  });
+  BillingEvent.create = async (event) => {
+    if (billingEvents.has(event.eventId)) throw Object.assign(new Error('duplicate'), { code: 11000 });
+    billingEvents.set(event.eventId, event);
+    return event;
+  };
+  BillingEvent.findOneAndUpdate = async (filter, update) => {
+    const event = billingEvents.get(filter.eventId);
+    if (event) Object.assign(event, update.$set || {});
+    return event || null;
+  };
+  BillingEvent.deleteOne = async (filter) => ({ deletedCount: billingEvents.delete(filter.eventId) ? 1 : 0 });
   makeUser({ _id: ADMIN_ID, name: 'Admin', email: 'admin@example.com', role: 'admin' });
   User.findById = queryUserById;
   User.findOne = async (filter) => {
@@ -111,6 +135,9 @@ beforeEach(() => {
       if (filter.isDemo?.$ne === true && candidate.isDemo) return false;
       if (filter.role?.$ne === 'admin' && candidate.role === 'admin') return false;
       if (filter.passwordResetExpiresAt?.$gt && !(candidate.passwordResetExpiresAt > filter.passwordResetExpiresAt.$gt)) return false;
+      if (filter['subscription.asaasSubscriptionId'] && candidate.subscription?.asaasSubscriptionId !== filter['subscription.asaasSubscriptionId']) return false;
+      if (filter['subscription.asaasCustomerId'] && candidate.subscription?.asaasCustomerId !== filter['subscription.asaasCustomerId']) return false;
+      if (filter['subscription.asaasCheckoutId'] && candidate.subscription?.asaasCheckoutId !== filter['subscription.asaasCheckoutId']) return false;
       return true;
     }) || null;
   };
@@ -437,4 +464,102 @@ test('usuários enxergam apenas as próprias obras e Admin não pode gravar obra
     body: { password: 'another-secure-password' },
   });
   assert.equal(demoEdit.response.status, 404);
+});
+
+
+test('planos públicos e checkout autenticado ignoram preço enviado pelo cliente', async () => {
+  const plans = await request('/api/billing/plans');
+  assert.equal(plans.response.status, 200);
+  assert.deepEqual(plans.data.plans.map((plan) => [plan.id, plan.value, plan.cycle]), [
+    ['mensal', 19.9, 'MONTHLY'],
+    ['semestral', 99.9, 'SEMIANNUALLY'],
+    ['anual', 159.9, 'YEARLY'],
+  ]);
+  assert.equal(plans.data.optional, true);
+
+  const account = makeUser({ _id: USER_ID, email: 'user@example.com' });
+  const checkout = await request('/api/billing/checkout', {
+    token: signToken(USER_ID, 0),
+    method: 'POST',
+    body: { planId: 'anual', value: 0.01 },
+  });
+  assert.equal(checkout.response.status, 201);
+  assert.equal(checkout.data.checkoutUrl, 'https://asaas.example/checkout?id=checkout-123');
+  assert.equal(billingCalls[0][0], 'customer');
+  assert.equal(billingCalls[0][1].externalReference, USER_ID);
+  assert.equal(billingCalls[1][1].items[0].value, 159.9);
+  assert.equal(billingCalls[1][1].subscription.cycle, 'YEARLY');
+  assert.equal(account.subscription.status, 'checkout_pending');
+  assert.equal(account.subscription.planId, 'anual');
+  assert.equal(account.subscription.asaasCustomerId, 'cus_123');
+});
+
+test('checkout barra demo, plano inválido e assinatura ativa duplicada', async () => {
+  makeUser({ _id: DEMO_ID, email: 'demo@example.com', isDemo: true });
+  const demoCheckout = await request('/api/billing/checkout', {
+    token: signToken(DEMO_ID, 0), method: 'POST', body: { planId: 'mensal' },
+  });
+  assert.equal(demoCheckout.response.status, 403);
+
+  makeUser({ _id: USER_ID, email: 'user@example.com', subscription: { status: 'active', planId: 'mensal', currentPeriodEnd: new Date(Date.now() + 86400000) } });
+  const invalid = await request('/api/billing/checkout', {
+    token: signToken(USER_ID, 0), method: 'POST', body: { planId: 'gratis' },
+  });
+  assert.equal(invalid.response.status, 400);
+  const duplicate = await request('/api/billing/checkout', {
+    token: signToken(USER_ID, 0), method: 'POST', body: { planId: 'anual' },
+  });
+  assert.equal(duplicate.response.status, 409);
+});
+
+test('webhook exige token, ativa uma vez e repetição é idempotente', async () => {
+  const account = makeUser({
+    _id: USER_ID,
+    email: 'user@example.com',
+    subscription: { status: 'checkout_pending', planId: 'semestral', asaasCustomerId: 'cus_123', asaasCheckoutId: 'checkout-123' },
+  });
+  const payload = {
+    id: 'evt_123',
+    event: 'PAYMENT_CONFIRMED',
+    payment: { id: 'pay_123', customer: 'cus_123', subscription: 'sub_123', value: 99.9, dueDate: '2026-12-30', externalReference: `calc:${USER_ID}:semestral:abc` },
+  };
+  const denied = await request('/api/billing/webhook', { method: 'POST', body: payload });
+  assert.equal(denied.response.status, 401);
+  assert.equal(account.subscription.status, 'checkout_pending');
+
+  const accepted = await request('/api/billing/webhook', {
+    method: 'POST', body: payload, headers: { 'asaas-access-token': 'webhook-test-token' },
+  });
+  assert.equal(accepted.response.status, 200);
+  assert.equal(account.subscription.status, 'active');
+  assert.equal(account.subscription.asaasSubscriptionId, 'sub_123');
+  assert.equal(new Date(account.subscription.currentPeriodEnd).toISOString(), '2027-06-30T00:00:00.000Z');
+
+  account.subscription.status = 'past_due';
+  const repeated = await request('/api/billing/webhook', {
+    method: 'POST', body: payload, headers: { 'asaas-access-token': 'webhook-test-token' },
+  });
+  assert.equal(repeated.response.status, 200);
+  assert.equal(repeated.data.duplicate, true);
+  assert.equal(account.subscription.status, 'past_due');
+});
+
+test('status e cancelamento usam somente assinatura da conta autenticada', async () => {
+  const account = makeUser({
+    _id: USER_ID,
+    email: 'user@example.com',
+    subscription: { status: 'active', planId: 'mensal', asaasSubscriptionId: 'sub_123', currentPeriodEnd: new Date('2027-01-30T00:00:00Z') },
+  });
+  const status = await request('/api/billing/subscription', { token: signToken(USER_ID, 0) });
+  assert.equal(status.response.status, 200);
+  assert.equal(status.data.subscription.status, 'active');
+  assert.equal(Object.hasOwn(status.data.subscription, 'asaasCustomerId'), false);
+
+  const canceled = await request('/api/billing/cancel', {
+    token: signToken(USER_ID, 0), method: 'POST', body: { subscriptionId: 'sub_de_outra_pessoa' },
+  });
+  assert.equal(canceled.response.status, 200);
+  assert.deepEqual(billingCalls, [['cancel', 'sub_123']]);
+  assert.equal(account.subscription.status, 'canceled');
+  assert.equal(new Date(account.subscription.currentPeriodEnd).toISOString(), '2027-01-30T00:00:00.000Z');
 });

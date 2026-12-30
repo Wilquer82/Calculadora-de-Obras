@@ -14,6 +14,15 @@ const {
 } = require('node:crypto');
 const { promisify } = require('node:util');
 const mailer = require('./mailer');
+const {
+  PLANS,
+  AsaasError,
+  buildCheckoutPayload,
+  createAsaasClient,
+  getPlan,
+  mapWebhookToSubscriptionUpdate,
+  verifyWebhookToken,
+} = require('./billing');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -185,6 +194,22 @@ async function verifyPassword(password, storedHash) {
 const signToken = (userId, tokenVersion = 0) =>
   jwt.sign({ userId: String(userId), tokenVersion }, SESSION_SECRET, { expiresIn: '30d' });
 
+function publicSubscription(user) {
+  const subscription = user?.subscription || {};
+  const plan = getPlan(subscription.planId);
+  return {
+    status: subscription.status || 'none',
+    planId: plan?.id || null,
+    planName: plan?.name || null,
+    value: plan?.value || null,
+    cycle: plan?.cycle || subscription.cycle || null,
+    currentPeriodStart: subscription.currentPeriodStart || null,
+    currentPeriodEnd: subscription.currentPeriodEnd || null,
+    nextDueDate: subscription.nextDueDate || subscription.currentPeriodEnd || null,
+    canceledAt: subscription.canceledAt || null,
+  };
+}
+
 const publicUser = (user) => ({
   id: user._id,
   name: user.name,
@@ -194,6 +219,7 @@ const publicUser = (user) => ({
   isAdmin: !user.isDemo && user.role === 'admin',
   needsPassword: !user.passwordHash && !user.googleId && !user.isDemo,
   demoBudgetLimit: user.isDemo ? DEMO_BUDGET_LIMIT : null,
+  subscription: publicSubscription(user),
 });
 
 // ---------------------------------------------------------------------------
@@ -215,6 +241,26 @@ const userSchema = new mongoose.Schema(
     lastLoginIpHash: { type: String, default: null },
     lastLoginAt: { type: Date, default: null },
     lastLoginAlertAt: { type: Date, default: null },
+    subscription: {
+      status: {
+        type: String,
+        enum: ['none', 'checkout_pending', 'pending', 'active', 'past_due', 'canceled', 'refunded', 'checkout_canceled'],
+        default: 'none',
+      },
+      planId: { type: String, enum: ['mensal', 'semestral', 'anual', null], default: null },
+      cycle: { type: String, enum: ['MONTHLY', 'SEMIANNUALLY', 'YEARLY', null], default: null },
+      asaasCustomerId: { type: String, default: null, index: true },
+      asaasSubscriptionId: { type: String, default: null, index: true },
+      asaasCheckoutId: { type: String, default: null, index: true },
+      externalReference: { type: String, default: null },
+      currentPeriodStart: { type: Date, default: null },
+      currentPeriodEnd: { type: Date, default: null },
+      nextDueDate: { type: Date, default: null },
+      lastPaymentId: { type: String, default: null },
+      lastEvent: { type: String, default: null },
+      canceledAt: { type: Date, default: null },
+      updatedAt: { type: Date, default: null },
+    },
   },
   { timestamps: true }
 );
@@ -297,6 +343,34 @@ const rateLimitBucketSchema = new mongoose.Schema(
 );
 rateLimitBucketSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 const RateLimitBucket = mongoose.model('RateLimitBucket', rateLimitBucketSchema);
+
+const billingEventSchema = new mongoose.Schema(
+  {
+    eventId: { type: String, required: true, unique: true },
+    event: { type: String, required: true },
+    processedAt: { type: Date, default: null },
+  },
+  { timestamps: true, collection: 'billing_events' },
+);
+const BillingEvent = mongoose.model('BillingEvent', billingEventSchema);
+
+let billingClientOverride = null;
+function setBillingClient(client) {
+  billingClientOverride = client;
+}
+function isBillingConfigured() {
+  return Boolean(billingClientOverride || (process.env.ASAAS_API_KEY && process.env.ASAAS_WEBHOOK_TOKEN));
+}
+function getBillingClient() {
+  if (billingClientOverride) return billingClientOverride;
+  if (!process.env.ASAAS_API_KEY || !process.env.ASAAS_WEBHOOK_TOKEN) {
+    throw new AsaasError('Assinatura ainda não configurada neste serviço.', 503);
+  }
+  return createAsaasClient({
+    apiKey: process.env.ASAAS_API_KEY,
+    environment: process.env.ASAAS_ENV || 'production',
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Middleware de autenticação
@@ -726,6 +800,198 @@ app.put('/api/auth/password', auth, async (req, res, next) => {
     return next(err);
   }
 });
+
+
+// ---------------------------------------------------------------------------
+// Assinatura opcional (Asaas) — nenhum recurso atual é bloqueado por plano.
+// ---------------------------------------------------------------------------
+app.get('/api/billing/plans', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  return res.json({
+    plans: PLANS,
+    optional: true,
+    configured: isBillingConfigured(),
+    paymentMethod: 'Cartão de crédito no checkout seguro do Asaas',
+  });
+});
+
+app.get('/api/billing/subscription', requireOperationalUser, async (req, res, next) => {
+  try {
+    const user = await User.findById(req.userId);
+    if (!user) return res.status(404).json({ error: 'Usuário não encontrado.' });
+    res.set('Cache-Control', 'no-store');
+    return res.json({ subscription: publicSubscription(user), optional: true, configured: isBillingConfigured() });
+  } catch (err) {
+    return next(err);
+  }
+});
+
+app.post(
+  '/api/billing/checkout',
+  rateLimit({ scope: 'billing-checkout', limit: 10, windowMs: RATE_LIMIT_WINDOW_MS }),
+  requireOperationalUser,
+  async (req, res, next) => {
+    try {
+      const plan = getPlan(req.body?.planId);
+      if (!plan) return res.status(400).json({ error: 'Plano inválido.' });
+      const user = await User.findById(req.userId);
+      if (!user) return res.status(404).json({ error: 'Usuário não encontrado.' });
+      if (user.isDemo) return res.status(403).json({ error: 'Crie uma conta para assinar; o modo Demonstração não pode contratar plano.' });
+      const current = user.subscription || {};
+      const periodEnd = current.currentPeriodEnd ? new Date(current.currentPeriodEnd) : null;
+      if (['active', 'past_due'].includes(current.status) && (!periodEnd || periodEnd > new Date())) {
+        return res.status(409).json({ error: 'Você já tem uma assinatura vigente. Cancele a atual antes de contratar outro plano.' });
+      }
+      const client = getBillingClient();
+      user.subscription = { ...current };
+      if (!user.subscription.asaasCustomerId) {
+        const customer = await client.createCustomer({
+          name: user.name,
+          email: user.email,
+          mobilePhone: normalizeWhatsapp(user.whatsapp).length >= 10 ? normalizeWhatsapp(user.whatsapp) : undefined,
+          externalReference: String(user._id),
+        });
+        if (!customer?.id) throw new AsaasError('Asaas não devolveu o cliente criado.');
+        user.subscription.asaasCustomerId = customer.id;
+        await user.save();
+      }
+      const externalReference = `calc:${user._id}:${plan.id}:${randomUUID()}`;
+      const checkout = await client.createCheckout(buildCheckoutPayload({
+        plan,
+        customerId: user.subscription.asaasCustomerId,
+        externalReference,
+        clientUrl: CLIENT_URLS[0],
+      }));
+      if (!checkout?.id) throw new AsaasError('Asaas não devolveu o checkout criado.');
+      user.subscription = {
+        ...user.subscription,
+        status: 'checkout_pending',
+        planId: plan.id,
+        cycle: plan.cycle,
+        asaasCheckoutId: checkout.id,
+        externalReference,
+        canceledAt: null,
+        updatedAt: new Date(),
+      };
+      await user.save();
+      return res.status(201).json({
+        checkoutUrl: client.checkoutUrl(checkout.id),
+        plan,
+        subscription: publicSubscription(user),
+      });
+    } catch (err) {
+      if (err instanceof AsaasError) return res.status(err.status).json({ error: err.message });
+      return next(err);
+    }
+  },
+);
+
+app.post(
+  '/api/billing/cancel',
+  rateLimit({ scope: 'billing-cancel', limit: 10, windowMs: RATE_LIMIT_WINDOW_MS }),
+  requireOperationalUser,
+  async (req, res, next) => {
+    try {
+      const user = await User.findById(req.userId);
+      if (!user) return res.status(404).json({ error: 'Usuário não encontrado.' });
+      const subscriptionId = user.subscription?.asaasSubscriptionId;
+      if (!subscriptionId || ['canceled', 'refunded', 'none'].includes(user.subscription.status)) {
+        return res.status(409).json({ error: 'Não há assinatura vigente para cancelar nesta conta.' });
+      }
+      await getBillingClient().cancelSubscription(subscriptionId);
+      user.subscription = {
+        ...user.subscription,
+        status: 'canceled',
+        canceledAt: new Date(),
+        updatedAt: new Date(),
+      };
+      await user.save();
+      return res.json({
+        message: 'Assinatura cancelada. Novas cobranças foram interrompidas; o período já pago continua registrado.',
+        subscription: publicSubscription(user),
+      });
+    } catch (err) {
+      if (err instanceof AsaasError) return res.status(err.status).json({ error: err.message });
+      return next(err);
+    }
+  },
+);
+
+app.post(
+  '/api/billing/webhook',
+  rateLimit({ scope: 'billing-webhook', limit: 300, windowMs: RATE_LIMIT_WINDOW_MS }),
+  async (req, res, next) => {
+    const expectedToken = process.env.ASAAS_WEBHOOK_TOKEN;
+    if (!expectedToken) return res.status(503).json({ error: 'Webhook de assinatura não configurado.' });
+    if (!verifyWebhookToken(req.get('asaas-access-token'), expectedToken)) {
+      return res.status(401).json({ error: 'Token do webhook inválido.' });
+    }
+    const eventId = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
+    const event = typeof req.body?.event === 'string' ? req.body.event.trim() : '';
+    if (!eventId || eventId.length > 200 || !event || event.length > 100) {
+      return res.status(400).json({ error: 'Evento do Asaas inválido.' });
+    }
+    let claimed = false;
+    try {
+      try {
+        await BillingEvent.create({ eventId, event });
+        claimed = true;
+      } catch (err) {
+        if (err?.code === 11000) return res.json({ ok: true, duplicate: true });
+        throw err;
+      }
+      const update = mapWebhookToSubscriptionUpdate(req.body);
+      const reference = req.body.payment?.externalReference
+        || req.body.subscription?.externalReference
+        || req.body.checkout?.externalReference
+        || '';
+      const referenceUserId = String(reference).match(/^calc:([a-f0-9]{24}):/)?.[1];
+      let user = null;
+      if (referenceUserId) user = await User.findOne({ _id: referenceUserId });
+      if (!user && update.asaasSubscriptionId) {
+        user = await User.findOne({ 'subscription.asaasSubscriptionId': update.asaasSubscriptionId });
+      }
+      if (!user && update.asaasCheckoutId) {
+        user = await User.findOne({ 'subscription.asaasCheckoutId': update.asaasCheckoutId });
+      }
+      if (!user && update.asaasCustomerId) {
+        user = await User.findOne({ 'subscription.asaasCustomerId': update.asaasCustomerId });
+      }
+      if (!user) {
+        await BillingEvent.findOneAndUpdate({ eventId }, { $set: { processedAt: new Date() } });
+        return res.json({ ok: true, ignored: true });
+      }
+      const current = user.subscription || {};
+      let status = update.status || current.status || 'none';
+      if (status === 'pending' && ['active', 'past_due'].includes(current.status)) status = current.status;
+      if (status === 'checkout_canceled' && current.status !== 'checkout_pending') status = current.status;
+      user.subscription = {
+        ...current,
+        status,
+        planId: update.planId || current.planId || null,
+        cycle: update.cycle || current.cycle || null,
+        asaasCustomerId: update.asaasCustomerId || current.asaasCustomerId || null,
+        asaasSubscriptionId: update.asaasSubscriptionId || current.asaasSubscriptionId || null,
+        asaasCheckoutId: update.asaasCheckoutId || current.asaasCheckoutId || null,
+        currentPeriodStart: update.currentPeriodStart || current.currentPeriodStart || null,
+        currentPeriodEnd: update.currentPeriodEnd || current.currentPeriodEnd || null,
+        nextDueDate: update.nextDueDate || current.nextDueDate || null,
+        lastPaymentId: update.lastPaymentId || current.lastPaymentId || null,
+        lastEvent: event,
+        canceledAt: status === 'canceled' ? (current.canceledAt || new Date()) : current.canceledAt || null,
+        updatedAt: new Date(),
+      };
+      await user.save();
+      await BillingEvent.findOneAndUpdate({ eventId }, { $set: { processedAt: new Date() } });
+      return res.json({ ok: true });
+    } catch (err) {
+      if (claimed) {
+        try { await BillingEvent.deleteOne({ eventId }); } catch { /* mantém erro original */ }
+      }
+      return next(err);
+    }
+  },
+);
 
 // ---------------------------------------------------------------------------
 // Administração — gerenciamento de contas e consulta global, validada pelo papel persistido
@@ -1274,6 +1540,16 @@ async function start() {
       throw new Error(`CLIENT_URL deve conter somente origens${process.env.NODE_ENV === 'production' ? ' HTTPS' : ''}, sem caminhos: ${origin}.`);
     }
   }
+  const asaasConfigured = Boolean(process.env.ASAAS_API_KEY || process.env.ASAAS_WEBHOOK_TOKEN || process.env.ASAAS_ENV);
+  if (asaasConfigured) {
+    if (!process.env.ASAAS_API_KEY || !process.env.ASAAS_WEBHOOK_TOKEN) {
+      throw new Error('ASAAS_API_KEY e ASAAS_WEBHOOK_TOKEN devem ser configurados juntos.');
+    }
+    if (process.env.ASAAS_WEBHOOK_TOKEN.length < 16) {
+      throw new Error('ASAAS_WEBHOOK_TOKEN deve conter pelo menos 16 caracteres.');
+    }
+    createAsaasClient({ apiKey: process.env.ASAAS_API_KEY, environment: process.env.ASAAS_ENV || 'production' });
+  }
   const emailConfiguration = mailer.getEmailConfiguration();
   if (emailConfiguration.error) throw new Error(emailConfiguration.error);
   if (Boolean(ADMIN_EMAIL) !== Boolean(ADMIN_PASSWORD)) {
@@ -1286,6 +1562,8 @@ async function start() {
   }
   await mongoose.connect(MONGODB_URI, { dbName: MONGODB_DATABASE });
   await RateLimitBucket.createIndexes();
+  await BillingEvent.createIndexes();
+  await User.createIndexes();
   console.log(`[server] MongoDB conectado ao banco ${MONGODB_DATABASE}.`);
   if (ADMIN_EMAIL && ADMIN_PASSWORD) {
     let admin = await User.findOne({ email: ADMIN_EMAIL });
@@ -1316,4 +1594,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { app, User, Obra, RateLimitBucket, signToken, hashPassword, verifyPassword };
+module.exports = { app, User, Obra, RateLimitBucket, BillingEvent, signToken, hashPassword, verifyPassword, setBillingClient };

@@ -58,7 +58,7 @@ Para ativar o login Google localmente, informe o mesmo ID de cliente OAuth Web e
 
 | Serviço | Onde | Variáveis |
 |---|---|---|
-| Web Service (back-end) | Dashboard do Render → serviço do back-end → **Environment** | `MONGODB_URI` (string do MongoDB), `SESSION_SECRET` (pelo menos 32 caracteres), `CLIENT_URL` (origem HTTPS do front), `GOOGLE_CLIENT_ID` (opcional; mesmo ID OAuth Web usado no front), `ADMIN_EMAIL` e `ADMIN_PASSWORD` (opcionais; configurar juntos para provisionar o Admin), `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` e `MAIL_FROM` (opcionais; configurar juntos para recuperação e alertas por e-mail) |
+| Web Service (back-end) | Dashboard do Render → serviço do back-end → **Environment** | `MONGODB_URI` (string do MongoDB), `SESSION_SECRET` (pelo menos 32 caracteres), `CLIENT_URL` (origem HTTPS do front), `GOOGLE_CLIENT_ID` (opcional; mesmo ID OAuth Web usado no front), `ADMIN_EMAIL` e `ADMIN_PASSWORD` (opcionais; configurar juntos para provisionar o Admin), `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` e `MAIL_FROM` (opcionais; configurar juntos para recuperação e alertas por e-mail), `ASAAS_API_KEY`, `ASAAS_ENV` e `ASAAS_WEBHOOK_TOKEN` (assinatura opcional; chave e token juntos) |
 | Static Site (front) | Dashboard do Render → Static Site → **Environment** | `VITE_API_URL` (URL primária exibida pelo Web Service, sem `/api` no final), `VITE_GOOGLE_CLIENT_ID` (opcional; mesmo ID OAuth Web do backend) |
 
 Use `MONGODB_URI`, não `mongo_uri` nem `MONGO_URI`; os nomes das variáveis diferenciam maiúsculas de minúsculas. Mantenha a URI e o segredo apenas nas variáveis do Render e no `.env` local, nunca no repositório. Se credenciais MongoDB que já foram compartilhadas ainda estiverem ativas, troque-as no Atlas e atualize a variável no Render.
@@ -74,7 +74,7 @@ Depois de mudar qualquer variável no Static Site, é preciso fazer **redeploy**
 
 Ao criar uma conta pelo painel, o Admin define uma senha inicial e deve compartilhá-la com a pessoa por um canal seguro; o sistema não envia e-mail. A redefinição administrativa define uma nova senha diretamente, armazena somente o hash e encerra as sessões anteriores. “Excluir cadastro” desativa o login e invalida as sessões, mas preserva obras e orçamentos históricos; o Admin pode reativar o acesso depois. Isso não é uma solicitação de exclusão/anonimização de dados pessoais.
 
-O painel inclui as contas de demonstração nas métricas e listas, mas não permite alterá-las. As operações normais de obras e orçamentos continuam limitadas à conta autenticada. A recuperação por e-mail e os avisos de novo IP dependem da configuração SMTP completa. Não há upload de arquivos nem integração de pagamentos no app.
+O painel inclui as contas de demonstração nas métricas e listas, mas não permite alterá-las. As operações normais de obras e orçamentos continuam limitadas à conta autenticada. A recuperação por e-mail e os avisos de novo IP dependem da configuração SMTP completa. Não há upload de arquivos. A assinatura opcional pelo Asaas está descrita abaixo e não bloqueia os recursos atuais.
 
 ### Login com Google
 
@@ -96,6 +96,31 @@ O app atual é web/PWA; configurar o login Google não publica automaticamente u
 3. Se o front mostrar “A API não respondeu em JSON” ao entrar no modo Demonstração ou ao criar conta: a `VITE_API_URL` não está configurada (ou está errada) no Static Site, e o front chamou o próprio Static Site, que devolveu a página HTML em vez de JSON. Ajuste a variável e faça redeploy do Static Site.
 4. Contas antigas sem senha não podem mais entrar com e-mail e WhatsApp. Os registros e e-mails existentes continuam no banco `CalculoObras` até que sejam removidos manualmente; faça e verifique um backup antes de limpar esse banco. Uma sessão antiga ainda autenticada pode definir senha pela tela. Para atualizar a API, faça redeploy do **Web Service** a partir do commit mais recente da branch `main`, confirme **Root Directory: `server`** e **Start Command: `npm start`**, e confira se `VITE_API_URL` aponta para esse serviço. O redeploy do Static Site sozinho não atualiza a API.
 
+## Assinatura opcional pelo Asaas
+
+Planos aprovados, sempre definidos no servidor (o navegador envia só o `planId`):
+
+| Plano | Valor | Ciclo Asaas |
+|---|---:|---|
+| Mensal | R$ 19,90 | `MONTHLY` |
+| Semestral | R$ 99,90 | `SEMIANNUALLY` |
+| Anual | R$ 159,90 | `YEARLY` |
+
+Fluxo: conta autenticada (demo não contrata) → backend cria/reusa o cliente Asaas → cria Checkout recorrente de cartão (`POST /v3/checkouts`, `chargeTypes: ["RECURRENT"]`) → usuário paga na página do Asaas → webhook autenticado confirma e grava plano/status/período no usuário. O retorno `successUrl` **não** confirma pagamento. Cancelar na aba Assinatura chama `DELETE /v3/subscriptions/{id}` somente para a assinatura da própria conta e interrompe novas cobranças, preservando o período já pago registrado.
+
+**Limitação deliberada:** nesta etapa a assinatura é opcional e **não bloqueia nenhum recurso atual**. Não há gate por plano; qualquer bloqueio futuro exige decisão expressa e comunicação prévia.
+
+### Configurar Render + Asaas
+
+1. **Sandbox primeiro:** crie conta/chave separadas no Sandbox Asaas. No Web Service do Render (backend), configure `ASAAS_ENV=sandbox`, `ASAAS_API_KEY` da chave Sandbox e `ASAAS_WEBHOOK_TOKEN` com um segredo próprio de pelo menos 16 caracteres. Nunca use a chave da API como token do webhook e nunca coloque esses valores no front, no Git ou no chat.
+2. No Asaas (mesmo ambiente da chave), cadastre o webhook para `https://<URL-do-backend>/api/billing/webhook`, com o mesmo valor de `ASAAS_WEBHOOK_TOKEN` como token de autenticação (`authToken`; o Asaas o envia no header `asaas-access-token`). Selecione ao menos: `CHECKOUT_PAID`, `CHECKOUT_CANCELED`, `CHECKOUT_EXPIRED`, `SUBSCRIPTION_CREATED`, `SUBSCRIPTION_UPDATED`, `SUBSCRIPTION_INACTIVATED`, `SUBSCRIPTION_DELETED`, `PAYMENT_CONFIRMED`, `PAYMENT_RECEIVED`, `PAYMENT_OVERDUE`, `PAYMENT_REFUNDED`, `PAYMENT_CHARGEBACK_REQUESTED` e `PAYMENT_CHARGEBACK_DISPUTE`. Prefira envio sequencial quando disponível; o endpoint é idempotente pelo `id` do evento.
+3. Confira `CLIENT_URL` no backend com a origem HTTPS exata do front (usada nos callbacks do checkout) e `VITE_API_URL` no Static Site. Faça deploy do backend e do front a partir do mesmo commit aprovado.
+4. Teste no Sandbox com conta comum: assinar cada plano confere valor/ciclo, pagar, aguardar webhook, conferir status/período, reenviar o mesmo evento (não pode duplicar efeito), cancelar e conferir que novas cobranças param. Só então troque para `ASAAS_ENV=production`, chave de produção e webhook de produção — Sandbox e produção têm contas, chaves e webhooks separados.
+5. **SMTP continua necessário antes de vender:** configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` e `MAIL_FROM` no backend e teste “esqueci a senha” ponta a ponta. Sem SMTP completo, a recuperação retorna 503; cliente pagante sem recuperar senha vira suporte/reembolso.
+
+Sem `ASAAS_API_KEY` + `ASAAS_WEBHOOK_TOKEN`, o app continua funcionando e a tela informa que a contratação não está configurada; checkout responde 503. Se só um dos dois estiver presente, o backend recusa iniciar para não vender sem confirmação por webhook.
+
+
 ## Deploy no Render (conta da Fox Tail)
 
 ### 1. Banco de dados
@@ -111,6 +136,7 @@ No Render, crie um **MongoDB** (ou use um cluster no MongoDB Atlas) e copie a st
   - `SESSION_SECRET` — segredo aleatório de pelo menos 32 caracteres (no Blueprint, pode ser gerado pelo Render)
   - `CLIENT_URL` — URL primária do Static Site no Render
   - `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` e `MAIL_FROM` — configure todos para habilitar recuperação de senha e avisos de novo IP (opcional)
+  - `ASAAS_API_KEY`, `ASAAS_ENV` (`sandbox` ou `production`) e `ASAAS_WEBHOOK_TOKEN` — assinatura opcional; chave e token juntos, somente no backend
   - `PORT` — o Render define sozinho; o servidor já lê `process.env.PORT`
 
 ### 3. Frontend — Static Site
@@ -146,4 +172,9 @@ Ou use o `render.yaml` na raiz (Blueprint): no Render, **New → Blueprint**, ap
 - `GET/POST /api/obras`, `GET/PUT/DELETE /api/obras/:id`
 - `GET/POST /api/budgets`, `GET/PUT/DELETE /api/budgets/:id`
 - `POST /api/budgets/:id/items`, `DELETE /api/budgets/:id/items/:itemId`
+- `GET /api/billing/plans` → planos, `optional: true`, `configured`
+- `GET /api/billing/subscription` (cookie) → status/plano/período da própria conta
+- `POST /api/billing/checkout` `{planId}` (cookie + CSRF) → `{checkoutUrl}` do Asaas; preço vem do servidor
+- `POST /api/billing/cancel` (cookie + CSRF) → cancela só a assinatura da própria conta
+- `POST /api/billing/webhook` (header `asaas-access-token`) → confirmação idempotente do Asaas
 - `GET /api/health`

@@ -26,6 +26,12 @@ services:
         sync: false
       - key: MAIL_FROM
         sync: false
+      - key: ASAAS_API_KEY
+        sync: false
+      - key: ASAAS_ENV
+        value: production
+      - key: ASAAS_WEBHOOK_TOKEN
+        sync: false
 
   - type: web
     name: calculadora-de-obra

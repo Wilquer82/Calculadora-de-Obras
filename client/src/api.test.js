@@ -176,3 +176,28 @@ test('erro 500 preserva a mensagem da API', async () => {
     },
   );
 });
+
+test('assinatura usa rotas autenticadas e só envia o plano escolhido', async () => {
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url, options });
+    if (url === '/api/auth/csrf') return jsonResponse(200, { csrfToken: 'csrf-test' });
+    if (url === '/api/billing/plans') return jsonResponse(200, { plans: [], optional: true, configured: true });
+    if (url === '/api/billing/subscription') return jsonResponse(200, { subscription: { status: 'none' } });
+    if (url === '/api/billing/checkout') return jsonResponse(201, { checkoutUrl: 'https://asaas.example/checkout' });
+    if (url === '/api/billing/cancel') return jsonResponse(200, { subscription: { status: 'canceled' } });
+    return jsonResponse(404, { error: 'Rota não encontrada.' });
+  };
+  const api = await import('./api.js');
+  await api.listBillingPlans();
+  await api.getSubscription();
+  const checkout = await api.createBillingCheckout('semestral');
+  await api.cancelSubscription();
+  assert.equal(checkout.checkoutUrl, 'https://asaas.example/checkout');
+  assert.deepEqual(calls.filter((call) => call.url !== '/api/auth/csrf').map((call) => [call.url, call.options.method, call.options.body]), [
+    ['/api/billing/plans', 'GET', undefined],
+    ['/api/billing/subscription', 'GET', undefined],
+    ['/api/billing/checkout', 'POST', JSON.stringify({ planId: 'semestral' })],
+    ['/api/billing/cancel', 'POST', JSON.stringify({})],
+  ]);
+});

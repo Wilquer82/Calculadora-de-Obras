@@ -27,6 +27,7 @@ import {
   TreePine,
   Toilet,
   Users,
+  WalletCards,
   Wrench,
   Zap,
 } from 'lucide-react';
@@ -50,7 +51,11 @@ import {
   me,
   register,
   requestPasswordReset,
+  cancelSubscription,
   confirmPasswordReset,
+  createBillingCheckout,
+  getSubscription,
+  listBillingPlans,
   resetAdminUserPassword,
   setPassword,
   updateAdminUser,
@@ -341,6 +346,13 @@ export default function App() {
   const [adminUserActionId, setAdminUserActionId] = useState('');
   const [adminUserSubmitting, setAdminUserSubmitting] = useState(false);
   const adminDetailRequestId = useRef(0);
+  const [billingPlans, setBillingPlans] = useState([]);
+  const [billingConfigured, setBillingConfigured] = useState(false);
+  const [subscription, setSubscription] = useState(null);
+  const [billingLoading, setBillingLoading] = useState(false);
+  const [billingAction, setBillingAction] = useState('');
+  const [billingMessage, setBillingMessage] = useState('');
+  const [billingMessageKind, setBillingMessageKind] = useState('status');
 
   async function handleSetPassword(e) {
     e.preventDefault();
@@ -423,6 +435,7 @@ export default function App() {
         const data = await me();
         setUser(data.user);
         if (data.user.isAdmin) setTab('admin');
+        else if (window.location.hash.startsWith('#assinatura=')) setTab('assinatura');
       } catch (error) {
         setUser(null);
         if (error.status !== 401) setAuthError(error.message || 'Não foi possível verificar sua sessão.');
@@ -561,6 +574,67 @@ export default function App() {
     window.addEventListener('beforeunload', warnBeforeLeaving);
     return () => window.removeEventListener('beforeunload', warnBeforeLeaving);
   }, [draft]);
+
+  useEffect(() => {
+    if (!user || user.isAdmin || tab !== 'assinatura') return undefined;
+    let active = true;
+    setBillingLoading(true);
+    Promise.all([listBillingPlans(), getSubscription()])
+      .then(([plansData, subscriptionData]) => {
+        if (!active) return;
+        setBillingPlans(plansData.plans || []);
+        setBillingConfigured(!!plansData.configured);
+        setSubscription(subscriptionData.subscription || null);
+        const callback = new URLSearchParams(window.location.hash.slice(1)).get('assinatura');
+        if (callback === 'sucesso') {
+          setBillingMessage('Retorno do Asaas recebido. A confirmação final chega pelo webhook; atualize em alguns instantes se o status ainda estiver pendente.');
+          setBillingMessageKind('success');
+        } else if (callback === 'cancelada' || callback === 'expirada') {
+          setBillingMessage('Checkout não concluído. Nenhuma assinatura foi ativada por esse retorno.');
+          setBillingMessageKind('status');
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setBillingMessage(err.message || 'Não foi possível carregar os planos.');
+          setBillingMessageKind('error');
+        }
+      })
+      .finally(() => { if (active) setBillingLoading(false); });
+    return () => { active = false; };
+  }, [user?.id, user?.isAdmin, tab]);
+
+  async function handleCheckout(planId) {
+    if (billingAction) return;
+    setBillingAction(planId);
+    setBillingMessage('');
+    try {
+      const data = await createBillingCheckout(planId);
+      if (!data.checkoutUrl) throw new Error('O servidor não devolveu o link seguro do Asaas.');
+      window.location.assign(data.checkoutUrl);
+    } catch (err) {
+      setBillingMessage(err.message || 'Não foi possível abrir o checkout do Asaas.');
+      setBillingMessageKind('error');
+      setBillingAction('');
+    }
+  }
+
+  async function handleCancelSubscription() {
+    if (billingAction || !window.confirm('Cancelar a assinatura e interromper as próximas cobranças? O período já pago continua registrado.')) return;
+    setBillingAction('cancel');
+    setBillingMessage('');
+    try {
+      const data = await cancelSubscription();
+      setSubscription(data.subscription);
+      setBillingMessage(data.message || 'Assinatura cancelada.');
+      setBillingMessageKind('success');
+    } catch (err) {
+      setBillingMessage(err.message || 'Não foi possível cancelar a assinatura.');
+      setBillingMessageKind('error');
+    } finally {
+      setBillingAction('');
+    }
+  }
 
   async function refreshObras() {
     const requestId = ++obrasRequestId.current;
@@ -1414,6 +1488,9 @@ export default function App() {
             </button>
             <button type="button" className={tab === 'orcamentos' ? 'active' : ''} onClick={() => setTab('orcamentos')} aria-current={tab === 'orcamentos' ? 'page' : undefined}>
               <ClipboardList className="icon" strokeWidth={1.8} aria-hidden="true" /><span>Orçamentos{budgets.length ? ` (${budgets.length})` : ''}</span>
+            </button>
+            <button type="button" className={tab === 'assinatura' ? 'active' : ''} onClick={() => setTab('assinatura')} aria-current={tab === 'assinatura' ? 'page' : undefined}>
+              <WalletCards className="icon" strokeWidth={1.8} aria-hidden="true" /><span>Assinatura</span>
             </button>
           </>
         )}
@@ -2282,6 +2359,76 @@ export default function App() {
               )}
             </section>
           )}
+        </main>
+      )}
+
+      {tab === 'assinatura' && !user.isAdmin && (
+        <main>
+          <section className="card" aria-busy={billingLoading}>
+            <p className="eyebrow">Opcional</p>
+            <h2>Assinatura da Calculadora de Obra</h2>
+            <p className="muted">
+              Nesta etapa, assinar é opcional e <strong>não bloqueia os recursos que você já usa</strong>.
+              O pagamento é feito no checkout seguro do Asaas; os dados do cartão não passam pela Calculadora.
+              A renovação é automática no ciclo escolhido até você cancelar.
+            </p>
+            {billingLoading && <p className="muted" role="status">Carregando planos…</p>}
+            {!billingLoading && !billingConfigured && (
+              <p className="warning">A contratação ainda não está configurada neste serviço. Nenhuma cobrança será feita.</p>
+            )}
+            {subscription && subscription.status !== 'none' && (
+              <div className="subscription-status" role="status">
+                <strong>Status: {{
+                  checkout_pending: 'aguardando conclusão do checkout',
+                  pending: 'pendente de confirmação',
+                  active: 'ativa',
+                  past_due: 'pagamento vencido',
+                  canceled: 'cancelada',
+                  refunded: 'estornada',
+                  checkout_canceled: 'checkout não concluído',
+                }[subscription.status] || subscription.status}</strong>
+                {subscription.planName && <span>Plano {subscription.planName} — {brl(subscription.value)}</span>}
+                {subscription.currentPeriodEnd && <span>Período atual até {formatDate(subscription.currentPeriodEnd)}</span>}
+                {subscription.status === 'active' && subscription.nextDueDate && <span>Próxima cobrança em {formatDate(subscription.nextDueDate)}</span>}
+              </div>
+            )}
+            {billingMessage && (
+              <p className={billingMessageKind === 'error' ? 'error' : billingMessageKind === 'success' ? 'success' : 'muted'} role={billingMessageKind === 'error' ? 'alert' : 'status'}>
+                {billingMessage}
+              </p>
+            )}
+            <div className="plan-grid">
+              {billingPlans.map((plan) => {
+                const isCurrent = subscription?.planId === plan.id && ['active', 'past_due'].includes(subscription.status);
+                return (
+                  <article className="plan-card" key={plan.id}>
+                    <h3>{plan.name}</h3>
+                    <p className="plan-price">{brl(plan.value)}<span> / {plan.periodLabel}</span></p>
+                    <p className="muted small">Cartão de crédito, renovação automática a cada {plan.periodLabel}. Cancele quando quiser nesta tela.</p>
+                    <button
+                      type="button"
+                      className="btn btn-block"
+                      disabled={!billingConfigured || isDemo || !!billingAction || ['active', 'past_due'].includes(subscription?.status)}
+                      onClick={() => handleCheckout(plan.id)}
+                    >
+                      {isCurrent ? 'Plano atual' : billingAction === plan.id ? 'Abrindo Asaas…' : `Assinar ${plan.name.toLowerCase()}`}
+                    </button>
+                  </article>
+                );
+              })}
+            </div>
+            {isDemo && <p className="muted">Crie uma conta ou entre com e-mail e senha para contratar. O modo Demonstração não pode assinar.</p>}
+            {['active', 'past_due', 'pending'].includes(subscription?.status) && (
+              <button type="button" className="btn danger" disabled={!!billingAction} onClick={handleCancelSubscription}>
+                {billingAction === 'cancel' ? 'Cancelando…' : 'Cancelar assinatura'}
+              </button>
+            )}
+            <p className="muted small">
+              Ao assinar, você concorda com os <a href="/termos.html" target="_blank" rel="noreferrer">Termos de Uso</a>,
+              incluindo preço, renovação e cancelamento. Desistência em até 7 dias corridos da contratação pela internet,
+              conforme o Código de Defesa do Consumidor.
+            </p>
+          </section>
         </main>
       )}
       <LegalFooter />
