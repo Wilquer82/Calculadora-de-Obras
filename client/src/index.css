@@ -458,3 +458,12 @@ textarea.preview { width: 100%; min-height: 220px; padding: 10px; border: 1px so
 @media (prefers-reduced-motion: reduce) {
   .boot-spinner { animation-duration: 2.4s; }
 }
+
+/* Assinatura opcional (Asaas) */
+.plan-grid { display: grid; grid-template-columns: 1fr; gap: 12px; margin: 18px 0; }
+.plan-card { padding: 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-raised); }
+.plan-card h3 { margin-top: 0; }
+.plan-price { margin: 8px 0; font-size: 1.7rem; font-weight: 800; }
+.plan-price span { color: var(--muted); font-size: 0.95rem; font-weight: 600; }
+.subscription-status { display: grid; gap: 3px; margin: 14px 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--accent-soft); }
+@media (min-width: 760px) { .plan-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }

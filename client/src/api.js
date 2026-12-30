@@ -224,6 +224,20 @@ export async function logout() {
   }
 }
 
+// --- Assinatura opcional (Asaas) -------------------------------------------
+export async function listBillingPlans() {
+  return request('/billing/plans', { auth: false });
+}
+export async function getSubscription() {
+  return request('/billing/subscription');
+}
+export async function createBillingCheckout(planId) {
+  return request('/billing/checkout', { method: 'POST', body: { planId } });
+}
+export async function cancelSubscription() {
+  return request('/billing/cancel', { method: 'POST', body: {} });
+}
+
 // --- Obras ------------------------------------------------------------------
 export async function listObras() {
   const data = await request('/obras');
